@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg"
+    android:orientation="vertical">
+
+    <FrameLayout
+        android:id="@+id/fragment_container"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="@color/bg" />
+
+    <com.google.android.material.tabs.TabLayout
+        android:id="@+id/bottom_nav"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:background="@color/surface"
+        app:tabGravity="fill"
+        app:tabIndicatorColor="@color/accent"
+        app:tabIndicatorGravity="bottom"
+        app:tabIndicatorHeight="2dp"
+        app:tabMaxWidth="0dp"
+        app:tabMode="fixed"
+        app:tabMinWidth="0dp"
+        app:tabRippleColor="@color/accent_soft"
+        app:tabSelectedTextColor="@color/accent"
+        app:tabTextColor="@color/text_tertiary">
+
+        <com.google.android.material.tabs.TabItem
+            android:text="@string/tab_jm" />
+
+        <com.google.android.material.tabs.TabItem
+            android:text="@string/tab_gallery" />
+
+        <com.google.android.material.tabs.TabItem
+            android:text="@string/tab_eh" />
+
+        <com.google.android.material.tabs.TabItem
+            android:text="@string/tab_diversity" />
+
+    </com.google.android.material.tabs.TabLayout>
+</LinearLayout>

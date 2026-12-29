@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="grid_target_cell">176dp</dimen>
+    <dimen name="grid_min_span">3</dimen>
+    <dimen name="grid_max_span">8</dimen>
+    <dimen name="grid_spacing">8dp</dimen>
+    <dimen name="grid_cell_corner">12dp</dimen>
+
+    <dimen name="home_target_cell">440dp</dimen>
+    <dimen name="home_cover_width">128dp</dimen>
+    <dimen name="home_cover_height">170dp</dimen>
+    <dimen name="home_card_corner">16dp</dimen>
+
+    <dimen name="viewer_bar_height">64dp</dimen>
+    <dimen name="viewer_thumb_size">78dp</dimen>
+    <dimen name="viewer_thumb_strip_height">104dp</dimen>
+    <dimen name="viewer_bar_margin">16dp</dimen>
+
+    <dimen name="content_margin">20dp</dimen>
+    <dimen name="list_spacing">14dp</dimen>
+    <dimen name="toolbar_height">64dp</dimen>
+    <dimen name="empty_icon_size">88dp</dimen>
+    <dimen name="progress_size">44dp</dimen>
+</resources>

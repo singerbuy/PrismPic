@@ -1,0 +1,34 @@
+{
+  "schema": 2,
+  "id": "example-html",
+  "name": "Example HTML Site",
+  "enabled": false,
+  "override": false,
+  "base_url": "https://example.org",
+  "referer": "https://example.org/",
+  "rate_limit": 0.8,
+  "search": {
+    "mode": "html",
+    "request": {
+      "method": "GET",
+      "path": "/index.php",
+      "query": {
+        "page": "post",
+        "s": "list",
+        "tags": "@tags",
+        "pid": "@offset"
+      }
+    },
+    "list_selector": ".post-list .post-card",
+    "page_size": 40,
+    "fields": {
+      "id": {"selector": "a", "attr": "href", "regex": "id=(\\d+)"},
+      "preview": {"selector": "img", "attr": "src"},
+      "file": {"selector": "img", "attr": "src", "replace": ["/thumbnails/", "/images/"]},
+      "tags": {"selector": "img", "attr": "title", "split": "\\s+"},
+      "width": {"selector": "img", "attr": "width", "number": true},
+      "height": {"selector": "img", "attr": "height", "number": true},
+      "rating": {"selector": "img", "attr": "title", "regex": "rating:(\\w+)"}
+    }
+  }
+}

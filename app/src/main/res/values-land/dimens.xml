@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Landscape phones: keep the viewer chrome shallower so the media wins. -->
+    <dimen name="viewer_bar_height">48dp</dimen>
+    <dimen name="viewer_thumb_size">54dp</dimen>
+    <dimen name="viewer_thumb_strip_height">74dp</dimen>
+    <dimen name="home_cover_width">96dp</dimen>
+    <dimen name="home_cover_height">128dp</dimen>
+</resources>

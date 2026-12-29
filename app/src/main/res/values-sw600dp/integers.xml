@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <integer name="grid_min_span">3</integer>
+    <integer name="grid_max_span">8</integer>
+    <integer name="home_max_span">2</integer>
+    <integer name="thumb_threads">8</integer>
+    <integer name="viewer_strip_autohide_ms">5000</integer>
+</resources>

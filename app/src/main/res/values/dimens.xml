@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Grid: columns are computed from the available width at runtime. -->
+    <dimen name="grid_target_cell">148dp</dimen>
+    <dimen name="grid_min_span">2</dimen>
+    <dimen name="grid_max_span">6</dimen>
+    <dimen name="grid_spacing">6dp</dimen>
+    <dimen name="grid_cell_corner">10dp</dimen>
+
+    <!-- Layer 1 list -->
+    <dimen name="home_target_cell">360dp</dimen>
+    <dimen name="home_cover_width">104dp</dimen>
+    <dimen name="home_cover_height">138dp</dimen>
+    <dimen name="home_card_corner">14dp</dimen>
+
+    <!-- Viewer -->
+    <dimen name="viewer_bar_height">56dp</dimen>
+    <dimen name="viewer_thumb_size">62dp</dimen>
+    <dimen name="viewer_thumb_strip_height">86dp</dimen>
+    <dimen name="viewer_bar_margin">8dp</dimen>
+
+    <dimen name="content_margin">12dp</dimen>
+    <dimen name="list_spacing">10dp</dimen>
+    <dimen name="toolbar_height">56dp</dimen>
+    <dimen name="empty_icon_size">64dp</dimen>
+    <dimen name="progress_size">36dp</dimen>
+</resources>

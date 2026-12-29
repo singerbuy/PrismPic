@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <application
+        android:name=".JmApp"
+        android:allowBackup="false"
+        android:icon="@drawable/ic_prism_pic"
+        android:label="@string/app_name"
+        android:largeHeap="true"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:roundIcon="@drawable/ic_prism_pic"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.JMComic"
+        android:usesCleartextTraffic="true"
+        android:enableOnBackInvokedCallback="true">
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ui.settings.SettingsActivity"
+            android:exported="false"
+            android:label="@string/settings"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.settings.AboutActivity"
+            android:exported="false"
+            android:label="@string/about_title"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.jm.JmLibraryActivity"
+            android:exported="false"
+            android:label="@string/jm_shelf"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.eh.EhFavoritesActivity"
+            android:exported="false"
+            android:label="@string/eh_favorites"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.eh.EhHistoryActivity"
+            android:exported="false"
+            android:label="@string/eh_history"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.downloads.DownloadsActivity"
+            android:exported="false"
+            android:label="@string/downloads"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.jm.JmFeedActivity"
+            android:exported="false"
+            android:label="@string/tab_jm"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.jm.JmCommentsActivity"
+            android:exported="false"
+            android:label="@string/jm_album_comments"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.settings.DomainActivity"
+            android:exported="false"
+            android:label="@string/jm_domains"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.web.WebLoginActivity"
+            android:exported="false"
+            android:label="@string/login"
+            android:parentActivityName=".ui.MainActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <service
+            android:name=".download.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+    </application>
+
+</manifest>

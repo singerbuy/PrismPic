@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="eh_screen_rotation_entries">
+        <item>系统默认</item>
+        <item>竖屏</item>
+        <item>横屏</item>
+        <item>自动旋转</item>
+    </string-array>
+    <string-array name="eh_refresh_rate_entries">
+        <item>系统默认</item>
+        <item>60 Hz</item>
+        <item>90 Hz</item>
+        <item>120 Hz</item>
+        <item>屏幕最高</item>
+    </string-array>
+    <string-array name="eh_reading_direction_entries">
+        <item>从左至右</item>
+        <item>从右至左</item>
+        <item>从上至下</item>
+    </string-array>
+    <string-array name="eh_page_scaling_entries">
+        <item>原始尺寸</item>
+        <item>匹配宽度</item>
+        <item>匹配长度</item>
+        <item>匹配屏幕</item>
+        <item>固定缩放</item>
+    </string-array>
+    <string-array name="eh_start_position_entries">
+        <item>左上角</item>
+        <item>右上角</item>
+        <item>左下角</item>
+        <item>右下角</item>
+        <item>中心</item>
+    </string-array>
+</resources>

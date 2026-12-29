@@ -1,0 +1,327 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="300dp"
+    android:layout_height="match_parent"
+    android:background="@color/surface"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:id="@+id/menu_account"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:clickable="true"
+        android:focusable="true"
+        android:foreground="?android:attr/selectableItemBackground"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="20dp"
+        android:paddingTop="28dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="20dp">
+
+        <ImageView
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_circle_scrim"
+            android:contentDescription="@null"
+            android:padding="10dp"
+            android:src="@drawable/ic_nav_person"
+            app:tint="@color/accent" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/menu_user_name"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/text_primary"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/menu_user_subtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/text_tertiary"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/divider" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingTop="8dp"
+            android:paddingBottom="16dp">
+
+            <LinearLayout
+                android:id="@+id/menu_home"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_nav_jm"
+                    app:tint="@color/accent" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/tab_home" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_category"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_grid"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_menu_category" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_favorite"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_star"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_menu_favorite" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_download"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_downloads"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_menu_download" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_history"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_refresh"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_menu_history" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_batch"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_external"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_batch_parse" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_search_history"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_search"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_search_history" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_setting"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_settings"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_menu_setting" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_about"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_info"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/about_title" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_domains"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_search"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_domains" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginStart="20dp"
+                android:layout_marginTop="8dp"
+                android:layout_marginEnd="20dp"
+                android:layout_marginBottom="8dp"
+                android:background="@color/divider" />
+
+            <LinearLayout
+                android:id="@+id/menu_profile"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_nav_person"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_profile" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_checkin"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_check"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_checkin" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_account_fav"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_star"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_account_favorites" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_export_fav"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_folder"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_export_favorites" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_tag_fav"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_star_border"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_favorite_tags" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_tracking"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_refresh"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_tracking" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/menu_web_login"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_external"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_web_login" />
+            </LinearLayout>
+
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

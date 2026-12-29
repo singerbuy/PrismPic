@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/action_download_album"
+        android:icon="@drawable/ic_download"
+        android:iconTint="@color/text_primary"
+        android:title="@string/download_album"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_open_browser"
+        android:title="@string/open_browser"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_eh_favorite"
+        android:icon="@drawable/ic_star_border"
+        android:iconTint="@color/accent"
+        android:title="@string/jm_favorite"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_reload_album"
+        android:icon="@drawable/ic_refresh"
+        android:title="@string/refresh"
+        app:showAsAction="never" />
+</menu>

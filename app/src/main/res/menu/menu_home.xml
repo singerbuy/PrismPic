@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/action_downloads"
+        android:icon="@drawable/ic_downloads"
+        android:iconTint="@color/text_primary"
+        android:title="@string/downloads"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_login"
+        android:title="@string/login"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_jm_history"
+        android:title="@string/jm_history"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_jm_favorites"
+        android:title="@string/jm_favorites"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_jm_random"
+        android:title="@string/jm_random"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_jm_week"
+        android:title="@string/jm_week"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_jm_comments"
+        android:title="@string/jm_forum_comments"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_jm_tracking"
+        android:title="@string/jm_tracking"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_jm_domains"
+        android:title="@string/jm_domains"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_jm_ranking"
+        android:title="@string/jm_ranking"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_settings"
+        android:icon="@drawable/ic_settings"
+        android:iconTint="@color/text_primary"
+        android:title="@string/settings"
+        app:showAsAction="ifRoom" />
+</menu>
