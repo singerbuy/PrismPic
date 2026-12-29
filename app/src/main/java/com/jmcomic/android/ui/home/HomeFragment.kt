@@ -3,6 +3,8 @@ package com.jmcomic.android.ui.home
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -721,11 +723,18 @@ open class HomeFragment : Fragment() {
         // Remove the default fade/slide so drawer open/close and item actions feel immediate.
         dialog.window?.setWindowAnimations(0)
 
-        // Dismiss first, then start the target action on the next frame: launching
-        // an Activity while the dialog window is still closing causes visible lag.
+        // Dismiss first, then start the target action on the next main-loop message:
+        // launching an Activity while the dialog window is still closing causes lag.
+        // IMPORTANT: do not use menu.root.post() here -- once the dialog is dismissed
+        // the root view is detached, so View.post() queues the runnable for a future
+        // attach that never happens and the menu item silently does nothing.
         fun runAction(action: () -> Unit) {
             dialog.dismiss()
-            menu.root.post(action)
+            Handler(Looper.getMainLooper()).post {
+                if (isAdded && viewLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    action()
+                }
+            }
         }
 
         val logged = container.jmAdapter()?.hasSession() == true
