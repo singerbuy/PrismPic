@@ -160,8 +160,13 @@ class MoebooruAdapter(
         return Post(
             site = id,
             id = postId.toString(),
-            previewUrl = item.optString("preview_url"),
+            previewUrl = if (settings.highQualityThumb && sample.isNotBlank()) {
+                sample
+            } else {
+                item.optString("preview_url")
+            },
             sampleUrl = sample,
+            fallbackCoverUrl = item.optString("preview_url"),
             fileUrl = fileUrl,
             width = item.optInt("width"),
             height = item.optInt("height"),

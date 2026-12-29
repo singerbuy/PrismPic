@@ -6,7 +6,11 @@ package com.jmcomic.android.core
  */
 open class GalleryException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-class NetworkException(message: String, cause: Throwable? = null) : GalleryException(message, cause)
+class NetworkException(
+    message: String,
+    cause: Throwable? = null,
+    val noRetry: Boolean = false,
+) : GalleryException(message, cause)
 
 class ParseException(message: String, cause: Throwable? = null) : GalleryException(message, cause)
 

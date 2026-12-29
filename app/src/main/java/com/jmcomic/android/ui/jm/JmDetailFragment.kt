@@ -169,7 +169,9 @@ class JmDetailFragment : Fragment() {
             coverUrl = info.coverUrl,
         )
         binding.tags.visibility = if (info.tags.isEmpty()) View.GONE else View.VISIBLE
-        binding.tags.text = info.tags.take(16).joinToString("  ")
+        binding.tags.text = info.tags.take(16).joinToString("  ") {
+            com.jmcomic.android.core.GlobalTagTranslator.translate(it)
+        }
         binding.description.visibility = if (info.description.isBlank()) View.GONE else View.VISIBLE
         binding.description.text = info.description
         binding.chapterCount.text = getString(R.string.jm_chapter_count, info.chapters.size)

@@ -31,7 +31,7 @@ class DiversityGridAdapter(
             images.loadThumb(
                 siteId = DiversityConst.SITE_ID,
                 item = primary.media(preview = true),
-                targetPx = 480,
+                targetPx = 640,
                 isActive = { boundKey == post.key },
             ) { bitmap ->
                 if (boundKey == post.key) binding.cover.setImageBitmap(bitmap)

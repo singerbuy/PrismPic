@@ -63,6 +63,11 @@ class Settings(context: Context) {
         get() = prefs.getInt(KEY_GRID_COLUMNS, 0)
         set(value) = putInt(KEY_GRID_COLUMNS, value.coerceIn(0, 8))
 
+    /** Use the site's higher-resolution preview URL for waterfall/list thumbnails. */
+    var highQualityThumb: Boolean
+        get() = prefs.getBoolean(KEY_HIGH_QUALITY_THUMB, true)
+        set(value) = putBoolean(KEY_HIGH_QUALITY_THUMB, value)
+
     /** Optional tag prefix shown on cards; mirrors the desktop meta row. */
     var cardTagCount: Int
         get() = prefs.getInt(KEY_CARD_TAGS, 3)
@@ -540,6 +545,7 @@ class Settings(context: Context) {
         const val KEY_RULES_ENABLED = "gallery_rules_enabled"
         const val KEY_SITE_MODE = "gallery_site_mode"
         const val KEY_SITE_FILTER = "gallery_site_filter"
+        const val KEY_HIGH_QUALITY_THUMB = "gallery_high_quality_thumb"
         const val KEY_LAST_UPDATE_CHECK_AT = "update_last_check_at"
         const val KEY_SKIPPED_UPDATE_TAG = "update_skipped_tag"
     }

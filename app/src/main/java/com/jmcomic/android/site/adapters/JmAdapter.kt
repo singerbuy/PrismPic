@@ -60,6 +60,8 @@ class JmAdapter(
 
     @Volatile
     private var apiIndex: Int = 0
+    @Volatile
+    private var preferredApiHost: String? = null
     private val hostFailures = ConcurrentHashMap<String, Int>()
 
     @Volatile
@@ -105,9 +107,9 @@ class JmAdapter(
                     url = apiUrl("/setting"),
                     headers = apiHeaders(),
                     referer = referer,
-                    timeoutSec = 15,
-                    retries = 1,
-                    limiterIntervalSec = 0.5,
+                    timeoutSec = 10,
+                    retries = 0,
+                    limiterIntervalSec = 0.25,
                 )
             }.onFailure { Logx.w("JM", "cookie seed failed", it) }
         }
@@ -127,7 +129,7 @@ class JmAdapter(
     private suspend fun apiRaw(
         path: String,
         params: Map<String, String>,
-        limiterIntervalSec: Double = 0.5,
+        limiterIntervalSec: Double = 0.25,
         limiterKey: String = id,
     ): String {
         ensureCookies()
@@ -135,7 +137,9 @@ class JmAdapter(
         var attempts = 0
         val hosts = JmDomainManager.apiHosts(settings)
         while (attempts < maxOf(6, hosts.size * 2)) {
-            val host = hosts.minByOrNull { hostFailures[it] ?: 0 } ?: hosts[0]
+            val host = preferredApiHost?.takeIf { it in hosts }
+                ?: hosts.minByOrNull { hostFailures[it] ?: 0 }
+                ?: hosts[0]
             val url = "https://$host$path"
             try {
                 val text = http.getText(
@@ -144,12 +148,13 @@ class JmAdapter(
                     params = params,
                     headers = apiHeaders(),
                     referer = "https://$host/",
-                    timeoutSec = 25,
-                    retries = 1,
+                    timeoutSec = 15,
+                    retries = 0,
                     limiterKey = limiterKey,
                     limiterIntervalSec = limiterIntervalSec,
                 )
                 hostFailures.remove(host)
+                preferredApiHost = host
                 val envelope = JSONObject(text)
                 val code = envelope.optInt("code", -1)
                 if (code != 200) {
@@ -160,6 +165,7 @@ class JmAdapter(
                 throw cancel
             } catch (error: Exception) {
                 last = error
+                if (preferredApiHost == host) preferredApiHost = null
                 hostFailures[host] = (hostFailures[host] ?: 0) + 1
                 apiIndex = (apiIndex + 1) % hosts.size
                 attempts++
@@ -214,15 +220,31 @@ class JmAdapter(
         TextUtils.parseJmId(raw)?.let { albumId ->
             return GalleryPage(posts = listOf(albumPost(albumId)), page = 1, hasMore = false)
         }
-        val page = query.page.coerceAtLeast(1)
+        val clientPage = query.page.coerceAtLeast(1)
+        // JM's API returns 80 summaries per server page; expose it as two
+        // 40-item client pages so the home grid renders half as many cards and
+        // thumbnails on first paint without making extra network requests.
+        val serverPage = (clientPage + 1) / 2
         val tags = query.jmTag.split(',').map { it.trim() }.filter { it.isNotBlank() }
         val categorySlug = query.jmCategorySlug.trim()
-        if (raw.isBlank() && (tags.isNotEmpty() || categorySlug.isNotBlank())) {
-            val filtered = if (tags.isNotEmpty()) {
+        val unfiltered = raw.isBlank() && tags.isEmpty() && categorySlug.isBlank()
+        val data = when {
+            raw.isNotBlank() -> api(
+                "/search",
+                mapOf(
+                    "main_tag" to "0",
+                    "search_query" to raw,
+                    "page" to serverPage.toString(),
+                    "o" to "mr",
+                    "t" to "a",
+                ),
+            )
+
+            tags.isNotEmpty() -> {
                 val params = linkedMapOf(
                     "main_tag" to "0",
                     "search_query" to tags.joinToString(" "),
-                    "page" to page.toString(),
+                    "page" to serverPage.toString(),
                     "o" to "mr",
                     "t" to "a",
                 )
@@ -231,57 +253,43 @@ class JmAdapter(
                 // category per page, so the combined filter appeared to have no results.
                 if (categorySlug.isNotBlank()) params["c"] = categorySlug
                 api("/search", params)
-            } else {
-                api(
-                    "/categories/filter",
-                    mapOf(
-                        "page" to page.toString(),
-                        "order" to "",
-                        "c" to categorySlug,
-                        "o" to "mr",
-                    ),
-                )
             }
-            val pageData = pageFrom(filtered, page, trustTotal = false)
-            if (tags.isNotEmpty() && query.jmCategoryName.isNotBlank() &&
-                pageData.posts.any { it.extra["category"].orEmpty() != query.jmCategoryName }
-            ) {
-                // Only filter locally when a mirror ignores `c` and returns mixed categories.
-                return pageData.copy(
-                    posts = pageData.posts.filter {
-                        it.extra["category"] == query.jmCategoryName
-                    },
-                )
-            }
-            return pageData
-        }
-        if (raw.isBlank()) {
-            val latest = api(
+
+            categorySlug.isNotBlank() -> api(
                 "/categories/filter",
                 mapOf(
-                    "page" to page.toString(),
+                    "page" to serverPage.toString(),
+                    "order" to "",
+                    "c" to categorySlug,
+                    "o" to "mr",
+                ),
+            )
+
+            else -> api(
+                "/categories/filter",
+                mapOf(
+                    "page" to serverPage.toString(),
                     "order" to "",
                     "c" to "0",
                     "o" to "mr",
                 ),
             )
-            return pageFrom(latest, page)
         }
-        val data = api(
-            "/search",
-            mapOf(
-                "main_tag" to "0",
-                "search_query" to raw,
-                "page" to page.toString(),
-                "o" to "mr",
-                "t" to "a",
-            ),
-        )
-        return pageFrom(data, page)
+        val result = pageFrom(data, clientPage, trustTotal = unfiltered)
+        if (raw.isBlank() && tags.isNotEmpty() && query.jmCategoryName.isNotBlank() &&
+            result.posts.any { it.extra["category"].orEmpty() != query.jmCategoryName }
+        ) {
+            // Only filter locally when a mirror ignores `c` and returns mixed categories.
+            return result.copy(
+                posts = result.posts.filter { it.extra["category"] == query.jmCategoryName },
+            )
+        }
+        return result
     }
 
     override suspend fun popular(query: SearchQuery): GalleryPage {
-        val page = query.page.coerceAtLeast(1)
+        val clientPage = query.page.coerceAtLeast(1)
+        val serverPage = (clientPage + 1) / 2
         val suffix = when (query.period) {
             "day" -> "_t"
             "week" -> "_w"
@@ -291,18 +299,18 @@ class JmAdapter(
         val data = api(
             "/categories/filter",
             mapOf(
-                "page" to page.toString(),
+                "page" to serverPage.toString(),
                 "order" to "",
                 "c" to "0",
                 "o" to "mv$suffix",
             ),
         )
-        return pageFrom(data, page)
+        return pageFrom(data, clientPage)
     }
 
     private suspend fun pageFrom(
         data: JSONObject,
-        page: Int,
+        clientPage: Int,
         trustTotal: Boolean = true,
     ): GalleryPage {
         val redirect = data.optString("redirect_aid")
@@ -310,7 +318,10 @@ class JmAdapter(
             return GalleryPage(posts = listOf(albumPost(redirect)), page = 1, hasMore = false)
         }
         val content = data.optJSONArray("content") ?: JSONArray()
-        val posts = (0 until content.length()).mapNotNull { parseSummary(content.optJSONObject(it)) }
+        // Only parse the 40 summaries belonging to this client page.
+        val start = if (clientPage % 2 == 1) 0 else CLIENT_PAGE_SIZE
+        val end = minOf(content.length(), start + CLIENT_PAGE_SIZE)
+        val posts = (start until end).mapNotNull { parseSummary(content.optJSONObject(it)) }
         val total = if (trustTotal) TextUtils.toInt(data.opt("total")) else 0
         val hasMore = when {
             posts.isEmpty() -> false
@@ -322,10 +333,11 @@ class JmAdapter(
                 // Keep paging until the endpoint returns an empty page.
                 true
             }
-            total > 0 -> page * PAGE_SIZE < total
-            else -> posts.size >= PAGE_SIZE
+            total > 0 -> clientPage * CLIENT_PAGE_SIZE < total
+            else -> clientPage % 2 == 1 && content.length() > CLIENT_PAGE_SIZE ||
+                clientPage % 2 == 0 && content.length() >= PAGE_SIZE
         }
-        return GalleryPage(posts = posts, page = page, hasMore = hasMore, total = total)
+        return GalleryPage(posts = posts, page = clientPage, hasMore = hasMore, total = total)
     }
 
     private suspend fun hydrateTags(posts: List<Post>): List<Post> {
@@ -874,6 +886,7 @@ class JmAdapter(
 
     companion object {
         private const val PAGE_SIZE = 80
+        private const val CLIENT_PAGE_SIZE = 40
         private const val DEFAULT_SCRAMBLE = 220980
 
         /** Public API hosts from jmcomic 2.7.x (shuffled like upstream). */

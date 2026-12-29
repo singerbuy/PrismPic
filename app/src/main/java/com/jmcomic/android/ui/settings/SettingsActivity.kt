@@ -52,6 +52,7 @@ class SettingsActivity : AppCompatActivity() {
 
         binding.switchSafeMode.isChecked = settings.safeMode
         binding.switchShowMeta.isChecked = settings.showMeta
+        binding.switchHighQualityThumb.isChecked = settings.highQualityThumb
         binding.seekColumns.progress = settings.gridColumns
         updateColumnsLabel(settings.gridColumns)
 
@@ -110,6 +111,10 @@ class SettingsActivity : AppCompatActivity() {
 
         binding.switchSafeMode.setOnCheckedChangeListener { _, checked -> settings.safeMode = checked }
         binding.switchShowMeta.setOnCheckedChangeListener { _, checked -> settings.showMeta = checked }
+        binding.switchHighQualityThumb.setOnCheckedChangeListener { _, checked ->
+            settings.highQualityThumb = checked
+            container.repository.invalidate()
+        }
         binding.seekColumns.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser) return

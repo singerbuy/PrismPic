@@ -146,8 +146,14 @@ class EhDetailFragment : Fragment() {
             return
         }
         shown.forEach { tag ->
+            val ehTranslated = EhTagTranslator.translateTag(requireContext(), tag)
+            val label = if (ehTranslated != tag) {
+                ehTranslated
+            } else {
+                com.jmcomic.android.core.GlobalTagTranslator.translate(tag)
+            }
             binding.tagGroup.addView(
-                chip(EhTagTranslator.translateTag(requireContext(), tag)) {
+                chip(label) {
                     (requireActivity() as MainActivity).searchEhTag(tag)
                 },
             )

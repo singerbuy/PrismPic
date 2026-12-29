@@ -43,7 +43,7 @@ class WaterfallAdapter(
             binding.videoIcon.visibility = if (post.isVideo) View.VISIBLE else View.GONE
             binding.root.aspectRatio = when {
                 post.width > 0 && post.height > 0 ->
-                    (post.width.toFloat() / post.height).coerceIn(0.55f, 1.75f)
+                    (post.width.toFloat() / post.height).coerceIn(0.32f, 2.4f)
 
                 else -> 0.75f
             }
@@ -61,12 +61,13 @@ class WaterfallAdapter(
             }
 
             val context = binding.root.context
-            val target = (context.resources.displayMetrics.widthPixels / 2).coerceAtLeast(480)
+            val target = (context.resources.displayMetrics.widthPixels / 2).coerceAtLeast(640)
             val item = MediaItem(
                 id = post.key,
                 url = post.coverUrl,
                 previewUrl = post.coverUrl,
                 sampleUrl = post.sampleUrl,
+                fallbackUrl = post.fallbackCoverUrl.ifBlank { post.previewUrl },
                 width = post.width,
                 height = post.height,
                 ext = post.ext,
@@ -79,7 +80,22 @@ class WaterfallAdapter(
                 isActive = { boundKey == post.key },
             ) { bitmap ->
                 binding.loading.visibility = View.GONE
-                if (boundKey == post.key) binding.image.setImageBitmap(bitmap)
+                if (boundKey == post.key) {
+                    // Some APIs (notably Wallhaven) report dimensions for the
+                    // original file while serving a differently proportioned
+                    // preview, or serve extreme tall wallpapers. Match the cell
+                    // to the decoded bitmap so centerCrop never cuts off a
+                    // portrait thumbnail.
+                    if (bitmap != null && bitmap.height > 0) {
+                        val actual = (bitmap.width.toFloat() / bitmap.height).coerceIn(0.28f, 2.6f)
+                        if (kotlin.math.abs(actual - binding.root.aspectRatio) > 0.02f) {
+                            binding.root.post {
+                                if (boundKey == post.key) binding.root.aspectRatio = actual
+                            }
+                        }
+                    }
+                    if (bitmap != null) binding.image.setImageBitmap(bitmap)
+                }
             }
             binding.root.setOnClickListener { onClick(post) }
         }

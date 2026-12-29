@@ -211,13 +211,15 @@ class GelbooruAdapter(
         // Leave fileUrl empty so detail() resolves the exact original on demand.
         val sampleUrl = thumb.replace("/thumbnails/", "/samples/")
             .replace(Regex("/thumbnail_(?=[^/]+$)"), "/sample_")
+            .takeIf { it != thumb }.orEmpty()
         val isVideo = title.contains("video", ignoreCase = true) ||
             card.selectFirst("video") != null
         return Post(
             site = id,
             id = postId,
-            previewUrl = thumb,
-            sampleUrl = sampleUrl.takeIf { it != thumb }.orEmpty(),
+            previewUrl = if (settings.highQualityThumb && sampleUrl.isNotBlank()) sampleUrl else thumb,
+            sampleUrl = sampleUrl,
+            fallbackCoverUrl = thumb,
             fileUrl = "",
             ext = if (isVideo) "mp4" else "jpg",
             tags = tags,

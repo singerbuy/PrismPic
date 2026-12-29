@@ -3,8 +3,10 @@ package com.jmcomic.android.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.exifinterface.media.ExifInterface
@@ -124,16 +126,24 @@ class ImageEngine(
                 if (bytes == null) null else decode(bytes, bucket, item)
             }
         }
-        if (bitmap == null && url != item.url && item.url.isNotBlank()) {
-            // AVIF previews are not decodable on API 29/30; fall back to the original.
-            val bytes = mediaBytes(
-                siteId,
-                item.url,
-                item.ext,
-                cacheToDisk = false,
-                referer = item.pageUrl,
-            )
-            bitmap = bytes?.let { decode(it, bucket, item) }
+        if (bitmap == null) {
+            // Some sites (e.g. Gelbooru) only generate a medium sample for
+            // large posts; smaller ones return 404 for the derived sample URL.
+            // Try the low-res thumbnail first, then the original file. This
+            // also covers AVIF previews that cannot be decoded on API 29/30.
+            val fallbacks = linkedSetOf(item.fallbackUrl, item.previewUrl, item.sampleUrl, item.url)
+                .filter { it.isNotBlank() && it != url }
+            for (candidate in fallbacks) {
+                val bytes = mediaBytes(
+                    siteId,
+                    candidate,
+                    item.ext,
+                    cacheToDisk = false,
+                    referer = item.pageUrl,
+                )
+                bitmap = bytes?.let { decode(it, bucket, item) }
+                if (bitmap != null) break
+            }
         }
         val decoded = bitmap ?: return null
         val scaled = scaleToBucket(decoded, bucket)
@@ -328,7 +338,9 @@ class ImageEngine(
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return decodeAvif(bytes, 0)?.let { descrambleIfNeeded(it, item) }
+            }
             var sample = 1
             while (sample < 16) {
                 val w = bounds.outWidth / sample
@@ -342,7 +354,7 @@ class ImageEngine(
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            var bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+            var bitmap = decodeWithCodec(bytes, options, 0) ?: return null
             bitmap = applyExif(bitmap, bytes)
             descrambleIfNeeded(bitmap, item)
         } catch (oom: OutOfMemoryError) {
@@ -358,7 +370,9 @@ class ImageEngine(
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return decodeAvif(bytes, 0)?.let { descrambleIfNeeded(it, item) }
+            }
             if (max(bounds.outWidth, bounds.outHeight) > MAX_FULL_EDGE ||
                 bounds.outWidth.toLong() * bounds.outHeight.toLong() > MAX_FULL_PIXELS
             ) {
@@ -368,7 +382,7 @@ class ImageEngine(
                 inSampleSize = 1
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            var bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+            var bitmap = decodeWithCodec(bytes, options, 0) ?: return null
             bitmap = applyExif(bitmap, bytes)
             descrambleIfNeeded(bitmap, item)
         } catch (oom: OutOfMemoryError) {
@@ -393,11 +407,48 @@ class ImageEngine(
         return decoded
     }
 
+    /** BitmapFactory cannot decode AVIF; ImageDecoder (API 31+) handles it. */
+    private fun isAvif(bytes: ByteArray): Boolean {
+        if (bytes.size < 12) return false
+        val brand = String(bytes, 4, 8, Charsets.US_ASCII)
+        return brand.startsWith("ftypavif") || brand.startsWith("ftypavis") || brand.startsWith("ftypmif1")
+    }
+
+    private fun decodeAvif(bytes: ByteArray, targetPx: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !isAvif(bytes)) return null
+        return try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(bytes)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                if (targetPx > 0) {
+                    val edge = maxOf(info.size.width, info.size.height)
+                    if (edge > targetPx) {
+                        val scale = targetPx.toFloat() / edge
+                        decoder.setTargetSize(
+                            (info.size.width * scale).roundToInt().coerceAtLeast(1),
+                            (info.size.height * scale).roundToInt().coerceAtLeast(1),
+                        )
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            Logx.w("Image", "AVIF decode failed", error)
+            null
+        }
+    }
+
+    private fun decodeWithCodec(
+        bytes: ByteArray,
+        options: BitmapFactory.Options,
+        targetPx: Int,
+    ): Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: decodeAvif(bytes, targetPx)
+
     private fun decode(bytes: ByteArray, targetPx: Int, item: MediaItem?): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return decodeAvif(bytes, targetPx)?.let { descrambleIfNeeded(it, item) }
+            }
             var sample = 1
             val edge = max(bounds.outWidth, bounds.outHeight)
             while (edge / (sample * 2) >= targetPx && sample < 16) sample *= 2
@@ -405,7 +456,7 @@ class ImageEngine(
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            var bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+            var bitmap = decodeWithCodec(bytes, options, targetPx) ?: return null
             bitmap = applyExif(bitmap, bytes)
             bitmap = descrambleIfNeeded(bitmap, item)
             if (targetPx > 0 && max(bitmap.width, bitmap.height) > targetPx * 2) {
@@ -600,7 +651,7 @@ class ImageEngine(
     }
 
     companion object {
-        private val BUCKETS = intArrayOf(96, 144, 240, 360, 480, 720, 1080, 1600, 2560)
+        private val BUCKETS = intArrayOf(120, 180, 240, 360, 480, 720, 1080, 1600, 2560)
         private const val MAX_ORIGINAL_EDGE = 4096
         private const val MAX_ORIGINAL_PIXELS = 10_000_000L
         private const val MAX_FULL_EDGE = 16384

@@ -1,5 +1,6 @@
 package com.jmcomic.android.ui.home
 
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -254,12 +255,15 @@ open class HomeFragment : Fragment() {
         binding.jmMenuButton.setOnClickListener { showJmMenu() }
 
         binding.emptyRetry.setOnClickListener { viewModel.refresh() }
+        binding.emptyProxy.setOnClickListener {
+            startActivity(Intent(requireContext(), SettingsActivity::class.java))
+        }
         binding.bannerAction.setOnClickListener {
             val state = viewModel.state.value
-            if (state.challengeUrl != null) {
-                openWebLogin(state.siteId, state.challengeUrl)
-            } else {
-                viewModel.refresh()
+            when {
+                state.challengeUrl != null -> openWebLogin(state.siteId, state.challengeUrl)
+                state.suggestProxy -> startActivity(Intent(requireContext(), SettingsActivity::class.java))
+                else -> viewModel.refresh()
             }
         }
 
@@ -313,17 +317,27 @@ open class HomeFragment : Fragment() {
         binding.emptyView.visibility = if (empty) View.VISIBLE else View.GONE
         if (empty) {
             binding.emptyTitle.text = if (state.error != null) "加载失败" else getString(R.string.empty_posts)
-            binding.emptyHint.text = state.error ?: getString(R.string.empty_posts_hint)
+            val hint = state.error ?: getString(R.string.empty_posts_hint)
+            binding.emptyHint.text = if (state.suggestProxy && state.error != null) {
+                "$hint\n${getString(R.string.proxy_retry_hint)}"
+            } else {
+                hint
+            }
             binding.emptyRetry.visibility = if (state.error != null) View.VISIBLE else View.GONE
+            binding.emptyProxy.visibility = if (state.suggestProxy) View.VISIBLE else View.GONE
         }
 
         val error = state.error
         binding.banner.visibility = if (error != null && state.posts.isNotEmpty()) View.VISIBLE else View.GONE
-        binding.bannerText.text = error
-        binding.bannerAction.text = if (state.challengeUrl != null) {
-            getString(R.string.open_web)
+        binding.bannerText.text = if (state.suggestProxy) {
+            "$error · ${getString(R.string.proxy_retry_hint)}"
         } else {
-            getString(R.string.retry)
+            error
+        }
+        binding.bannerAction.text = when {
+            state.challengeUrl != null -> getString(R.string.open_web)
+            state.suggestProxy -> getString(R.string.proxy_settings)
+            else -> getString(R.string.retry)
         }
 
         binding.chipMode.text = when (state.mode) {
@@ -615,7 +629,7 @@ open class HomeFragment : Fragment() {
             allTags.forEach { tag ->
                 val isCustom = tag in customTags
                 val chip = Chip(context).apply {
-                    text = tag
+                    text = com.jmcomic.android.core.GlobalTagTranslator.translate(tag)
                     this.tag = tag
                     isCheckable = true
                     isChecked = tag in selectedTags
@@ -704,6 +718,15 @@ open class HomeFragment : Fragment() {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setContentView(menu.root)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        // Remove the default fade/slide so drawer open/close and item actions feel immediate.
+        dialog.window?.setWindowAnimations(0)
+
+        // Dismiss first, then start the target action on the next frame: launching
+        // an Activity while the dialog window is still closing causes visible lag.
+        fun runAction(action: () -> Unit) {
+            dialog.dismiss()
+            menu.root.post(action)
+        }
 
         val logged = container.jmAdapter()?.hasSession() == true
         menu.menuUserName.text =
@@ -712,79 +735,57 @@ open class HomeFragment : Fragment() {
             if (logged) "已登录 JM · 点击查看账号" else "点击登录 JM 账号"
 
         menu.menuAccount.setOnClickListener {
-            dialog.dismiss()
-            val adapter = container.jmAdapter()
-            if (adapter?.hasSession() == true) showJmAccount(adapter) else showJmLogin()
+            runAction {
+                val adapter = container.jmAdapter()
+                if (adapter?.hasSession() == true) showJmAccount(adapter) else showJmLogin()
+            }
         }
         menu.menuHome.setOnClickListener { dialog.dismiss() }
-        menu.menuCategory.setOnClickListener {
-            dialog.dismiss()
-            showJmTypeDialog()
-        }
-        menu.menuFavorite.setOnClickListener {
-            dialog.dismiss()
-            startJmLibrary(JmLibraryActivity.TAB_FAVORITES)
-        }
+        menu.menuCategory.setOnClickListener { runAction { showJmTypeDialog() } }
+        menu.menuFavorite.setOnClickListener { runAction { startJmLibrary(JmLibraryActivity.TAB_FAVORITES) } }
         menu.menuDownload.setOnClickListener {
-            dialog.dismiss()
-            startActivity(android.content.Intent(requireContext(), DownloadsActivity::class.java))
+            runAction { startActivity(Intent(requireContext(), DownloadsActivity::class.java)) }
         }
-        menu.menuHistory.setOnClickListener {
-            dialog.dismiss()
-            startJmLibrary(JmLibraryActivity.TAB_HISTORY)
-        }
-        menu.menuBatch.setOnClickListener {
-            dialog.dismiss()
-            showBatchParse()
-        }
-        menu.menuSearchHistory.setOnClickListener {
-            dialog.dismiss()
-            showSearchHistory()
-        }
+        menu.menuHistory.setOnClickListener { runAction { startJmLibrary(JmLibraryActivity.TAB_HISTORY) } }
+        menu.menuBatch.setOnClickListener { runAction { showBatchParse() } }
+        menu.menuSearchHistory.setOnClickListener { runAction { showSearchHistory() } }
         menu.menuSetting.setOnClickListener {
-            dialog.dismiss()
-            startActivity(android.content.Intent(requireContext(), SettingsActivity::class.java))
+            runAction { startActivity(Intent(requireContext(), SettingsActivity::class.java)) }
+        }
+        menu.menuCheckUpdate.setOnClickListener {
+            runAction {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    com.jmcomic.android.core.UpdateChecker.manualCheck(requireContext())
+                }
+            }
         }
         menu.menuAbout.setOnClickListener {
-            dialog.dismiss()
-            startActivity(android.content.Intent(requireContext(), com.jmcomic.android.ui.settings.AboutActivity::class.java))
+            runAction {
+                startActivity(Intent(requireContext(), com.jmcomic.android.ui.settings.AboutActivity::class.java))
+            }
         }
         menu.menuDomains.setOnClickListener {
-            dialog.dismiss()
-            startActivity(android.content.Intent(requireContext(), DomainActivity::class.java))
+            runAction { startActivity(Intent(requireContext(), DomainActivity::class.java)) }
         }
-        menu.menuProfile.setOnClickListener {
-            dialog.dismiss()
-            showJmProfile()
-        }
-        menu.menuCheckin.setOnClickListener {
-            dialog.dismiss()
-            doJmCheckIn()
-        }
+        menu.menuProfile.setOnClickListener { runAction { showJmProfile() } }
+        menu.menuCheckin.setOnClickListener { runAction { doJmCheckIn() } }
         menu.menuAccountFav.setOnClickListener {
-            dialog.dismiss()
-            startActivity(JmFeedActivity.intent(requireContext(), JmFeedActivity.MODE_FAVORITES))
+            runAction { startActivity(JmFeedActivity.intent(requireContext(), JmFeedActivity.MODE_FAVORITES)) }
         }
-        menu.menuExportFav.setOnClickListener {
-            dialog.dismiss()
-            exportJmFavorites()
-        }
-        menu.menuTagFav.setOnClickListener {
-            dialog.dismiss()
-            showJmFavoriteTags()
-        }
+        menu.menuExportFav.setOnClickListener { runAction { exportJmFavorites() } }
+        menu.menuTagFav.setOnClickListener { runAction { showJmFavoriteTags() } }
         menu.menuTracking.setOnClickListener {
-            dialog.dismiss()
-            startActivity(JmFeedActivity.intent(requireContext(), JmFeedActivity.MODE_TRACKING))
+            runAction { startActivity(JmFeedActivity.intent(requireContext(), JmFeedActivity.MODE_TRACKING)) }
         }
         menu.menuWebLogin.setOnClickListener {
-            dialog.dismiss()
-            startActivity(
-                android.content.Intent(requireContext(), WebLoginActivity::class.java)
-                    .putExtra(WebLoginActivity.EXTRA_SITE_ID, "jm")
-                    .putExtra(WebLoginActivity.EXTRA_URL, "https://18comic.vip/login")
-                    .putExtra(WebLoginActivity.EXTRA_AUTO_SAVE, true),
-            )
+            runAction {
+                startActivity(
+                    Intent(requireContext(), WebLoginActivity::class.java)
+                        .putExtra(WebLoginActivity.EXTRA_SITE_ID, "jm")
+                        .putExtra(WebLoginActivity.EXTRA_URL, "https://18comic.vip/login")
+                        .putExtra(WebLoginActivity.EXTRA_AUTO_SAVE, true),
+                )
+            }
         }
         dialog.show()
         dialog.window?.setLayout(
@@ -1058,7 +1059,7 @@ open class HomeFragment : Fragment() {
         val selectedTags = selected.jmTag.split(',').map { it.trim() }.filter { it.isNotBlank() }
         catalog.tagGroups.flatMap { it.tags }.distinct().forEach { tag ->
             tagGroup.addView(Chip(context).apply {
-                text = tag
+                text = com.jmcomic.android.core.GlobalTagTranslator.translate(tag)
                 this.tag = tag
                 isCheckable = true
                 if (tag in selectedTags) isChecked = true
@@ -1370,7 +1371,7 @@ open class HomeFragment : Fragment() {
             container.images.loadThumb(
                 siteId = "jm",
                 item = item,
-                targetPx = 180,
+                targetPx = 240,
                 isActive = { _binding != null },
             ) { bitmap -> binding.jmContinueCover.setImageBitmap(bitmap) }
         }

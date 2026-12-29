@@ -23,6 +23,7 @@ data class HomeUiState(
     val error: String? = null,
     val challengeUrl: String? = null,
     val capabilityBlocked: Boolean = false,
+    val suggestProxy: Boolean = false,
     val mode: String = "latest",
     val query: String = "",
     val rating: String = "safe",
@@ -72,13 +73,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             VerificationBus.verified.collect { siteId ->
-                if (siteId == _state.value.siteId) reload()
+                if (siteId == _state.value.siteId) reload(force = true)
             }
         }
         reload()
     }
 
-    fun reload() {
+    fun reload(force: Boolean = false) {
         val snapshot = _state.value
         token++
         val current = token
@@ -94,6 +95,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 error = null,
                 challengeUrl = null,
                 capabilityBlocked = false,
+                suggestProxy = false,
                 total = 0,
             )
         }
@@ -103,6 +105,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 mode = snapshot.mode,
                 query = queryFor(snapshot, 1),
                 startPage = 1,
+                force = force,
             )
             if (current != token) return@launch
             inFlight = false
@@ -117,6 +120,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     error = result.error.takeIf { message -> message.isNotBlank() },
                     challengeUrl = result.challengedUrl.takeIf { _ -> result.challenge },
                     capabilityBlocked = result.capability,
+                    suggestProxy = result.suggestProxy,
                 )
             }
             if (result.capability) {
@@ -156,6 +160,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     total = maxOf(it.total, result.total),
                     error = result.error.takeIf { message -> message.isNotBlank() },
                     challengeUrl = result.challengedUrl.takeIf { _ -> result.challenge },
+                    suggestProxy = result.suggestProxy,
                 )
             }
         }
@@ -240,7 +245,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         reload()
     }
 
-    fun refresh() = reload()
+    fun refresh() = reload(force = true)
 
     fun onResumeSettingsChanged() {
         var changed = false

@@ -1,7 +1,8 @@
 package com.jmcomic.android.site.adapters
 
-import com.jmcomic.android.core.ParseException
 import com.jmcomic.android.core.ChallengeException
+import com.jmcomic.android.core.GalleryException
+import com.jmcomic.android.core.ParseException
 import com.jmcomic.android.core.Settings
 import com.jmcomic.android.core.TextUtils
 import com.jmcomic.android.data.model.GalleryPage
@@ -38,6 +39,10 @@ class DanbooruAdapter(
         tagSuggest = true,
     )
 
+    /** Danbooru's API is Cloudflare-gated for OkHttp once challenged; remember it. */
+    @Volatile
+    private var webApiRequired = false
+
     override suspend fun search(query: SearchQuery): GalleryPage {
         val tags = buildTags(query)
         val data = getJsonWithFallback(
@@ -51,7 +56,11 @@ class DanbooruAdapter(
         )
         val array = data as? JSONArray ?: throw ParseException("Danbooru 返回了异常数据")
         val posts = (0 until array.length()).mapNotNull { parse(array.optJSONObject(it)) }
-        val hasMore = posts.size >= 40 && query.page < 1000
+        // Determine pagination from the raw response size, not the filtered list:
+        // Danbooru can return posts without a usable file_url (deleted/restricted),
+        // so a full 40-item page may yield fewer renderable cards and must still
+        // continue to the next page.
+        val hasMore = array.length() >= 40 && query.page < 1000
         return GalleryPage(posts = posts, page = query.page, hasMore = hasMore)
     }
 
@@ -95,6 +104,10 @@ class DanbooruAdapter(
         if (effectiveRating(query) == "safe" && parts.none { it.startsWith("rating:") }) {
             parts.add("rating:g")
         }
+        // Blank tags are intentional in "all" mode: Danbooru's empty search
+        // takes a fast estimated-count path. Adding an artificial metatag
+        // (e.g. order:id_desc) disables that path and can time out on large
+        // unfiltered pages, so keep the query truly blank here.
         return parts.joinToString(" ")
     }
 
@@ -109,28 +122,54 @@ class DanbooruAdapter(
         params: Map<String, String>,
         timeoutSec: Long,
     ): Any {
+        val fetcher = webFetcher
+        val fullUrl = buildUrl(url, params)
+        // Once Danbooru challenges OkHttp, every page is faster via the warm
+        // WebView context than retrying a connection Cloudflare always rejects.
+        if (webApiRequired && fetcher != null) {
+            val raw = fetcher.fetchJson(id, fullUrl, timeoutMs = 25_000)
+            raw?.let { extractJson(it)?.let { json -> return http.parseJson(json) } }
+        }
         return try {
             http.getJson(
                 siteId = id,
                 url = url,
                 params = params,
                 referer = referer,
-                timeoutSec = timeoutSec,
-                limiterIntervalSec = 0.3,
+                timeoutSec = minOf(timeoutSec, 6),
+                retries = 0,
+                limiterIntervalSec = 0.2,
             )
-        } catch (challenge: ChallengeException) {
-            val fetcher = webFetcher ?: throw challenge
-            val fullUrl = buildUrl(url, params)
-            val text = fetcher.fetchText(id, fullUrl, timeoutMs = 30_000) ?: throw challenge
-            http.parseJson(text)
+        } catch (error: GalleryException) {
+            if (fetcher == null) throw error
+            if (error is ChallengeException) webApiRequired = true
+            val raw = fetcher.fetchJson(id, fullUrl, timeoutMs = 25_000)
+                ?: fetcher.fetchText(id, fullUrl, timeoutMs = 15_000)
+                ?: throw error
+            extractJson(raw)?.let { http.parseJson(it) } ?: throw error
         }
     }
 
+    /** Extract a JSON array/object even when WebView wraps it in HTML or a JSON viewer toolbar. */
+    private fun extractJson(raw: String): String? {
+        val trimmed = raw.trim().trimStart('\uFEFF')
+        if (trimmed.startsWith("[") || trimmed.startsWith("{")) return trimmed
+        val start = listOfNotNull(
+            trimmed.indexOf('[').takeIf { it >= 0 },
+            trimmed.indexOf('{').takeIf { it >= 0 },
+        ).minOrNull() ?: return null
+        val opening = trimmed[start]
+        val closing = if (opening == '[') ']' else '}'
+        val end = trimmed.lastIndexOf(closing)
+        return if (end > start) trimmed.substring(start, end + 1) else null
+    }
+
     private fun buildUrl(url: String, params: Map<String, String>): String {
-        if (params.isEmpty()) return url
+        val nonBlank = params.filter { it.value.isNotEmpty() }
+        if (nonBlank.isEmpty()) return url
         fun encode(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
         return url + (if (url.contains('?')) "&" else "?") +
-            params.entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }
+            nonBlank.entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }
     }
 
     private fun parse(item: JSONObject?): Post? {
@@ -154,11 +193,14 @@ class DanbooruAdapter(
         add("tag_string_general", "general")
         add("tag_string_meta", "meta")
         if (tags.isEmpty()) TextUtils.splitTags(item.optString("tag_string")).forEach { tags.add(it) }
+        val preview = item.optString("preview_file_url")
+        val sample = item.optString("large_file_url")
         return Post(
             site = id,
             id = postId.toString(),
-            previewUrl = item.optString("preview_file_url"),
-            sampleUrl = item.optString("large_file_url"),
+            previewUrl = if (settings.highQualityThumb && sample.isNotBlank()) sample else preview,
+            sampleUrl = sample,
+            fallbackCoverUrl = preview,
             fileUrl = fileUrl,
             width = item.optInt("image_width"),
             height = item.optInt("image_height"),

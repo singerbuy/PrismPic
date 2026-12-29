@@ -142,13 +142,25 @@ class WallhavenAdapter(
             "nsfw" -> "e"
             else -> "s"
         }
+        // Wallhaven's `small` (300x200) and `large` (432x243) thumbs are
+        // center-cropped to fixed aspect ratios, which cuts off portrait
+        // wallpapers. `original` (/orig/) is a full-frame ~300px preview that
+        // keeps the real aspect ratio; in high-quality mode use the full file
+        // (typically 0.5-1.3 MB) so ImageEngine can decode a sharp ~720px
+        // thumbnail without cropping, falling back to /orig/ on any error.
+        val fullPreview = thumbs?.optString("original").orEmpty()
+        val croppedPreview = thumbs?.optString("large").orEmpty()
+            .ifBlank { thumbs?.optString("small").orEmpty() }
+        val sharpPreview = fileUrl.ifBlank { fullPreview }
         return Post(
             site = id,
             id = postId,
-            previewUrl = thumbs?.optString("large").orEmpty().ifBlank {
-                thumbs?.optString("original").orEmpty()
+            previewUrl = when {
+                settings.highQualityThumb && sharpPreview.isNotBlank() -> sharpPreview
+                else -> fullPreview.ifBlank { croppedPreview }
             },
-            sampleUrl = thumbs?.optString("original").orEmpty(),
+            sampleUrl = fullPreview.ifBlank { sharpPreview },
+            fallbackCoverUrl = fullPreview.ifBlank { croppedPreview },
             fileUrl = fileUrl,
             width = item.optInt("dimension_x"),
             height = item.optInt("dimension_y"),

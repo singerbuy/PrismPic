@@ -5,11 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
 import androidx.appcompat.app.AppCompatDelegate
+import com.jmcomic.android.core.GlobalTagTranslator
 import com.jmcomic.android.core.Logx
-import com.jmcomic.android.core.Settings
 import com.jmcomic.android.download.DownloadService
-import com.jmcomic.android.site.adapters.JmDomainManager
-import kotlinx.coroutines.runBlocking
 
 class JmApp : Application() {
 
@@ -22,13 +20,13 @@ class JmApp : Application() {
         applyTheme(container.settings.themeMode)
         createNotificationChannel()
         Logx.i("App", "started; ${container.registry.sites().size} sites")
+        // Full 18-host JM domain probing on startup used to occupy the shared
+        // rate gate for >10s and delay the first JM list request. Domain
+        // selection is now learned lazily from the first successful API call;
+        // users can still run a full test in Settings -> JM domain test.
         Thread {
+            runCatching { GlobalTagTranslator.init(this) }
             runCatching { container.images.trimDisk() }
-            if (container.settings.jmDomainsTestedAt == 0L) {
-                runCatching {
-                    runBlocking { JmDomainManager.testAll(container.http, container.settings) }
-                }.onFailure { Logx.w("JM", "auto domain test failed", it) }
-            }
         }.start()
     }
 

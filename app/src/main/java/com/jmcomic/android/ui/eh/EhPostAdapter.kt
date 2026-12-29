@@ -65,6 +65,7 @@ class EhPostAdapter(
                         url = post.coverUrl,
                         previewUrl = post.coverUrl,
                         sampleUrl = post.sampleUrl,
+                        fallbackUrl = post.fallbackCoverUrl.ifBlank { post.previewUrl },
                         ext = TextUtils.extFromUrl(post.coverUrl, post.ext),
                     ),
                     targetPx = width * 3,

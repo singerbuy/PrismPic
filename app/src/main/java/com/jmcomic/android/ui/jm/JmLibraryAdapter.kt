@@ -82,7 +82,7 @@ class JmLibraryAdapter(
                 images.loadThumb(
                     siteId = "jm",
                     item = item,
-                    targetPx = 240,
+                    targetPx = 320,
                     isActive = { boundId == row.albumId },
                 ) { bitmap ->
                     if (boundId == row.albumId) binding.cover.setImageBitmap(bitmap)

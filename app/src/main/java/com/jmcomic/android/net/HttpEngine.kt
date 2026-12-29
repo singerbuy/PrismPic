@@ -376,6 +376,13 @@ class HttpEngine(
                             message = "$siteId 要求人机验证（Cloudflare），请打开网页完成验证后重试",
                         )
                     }
+                    if (result.status == 404 || result.status == 410) {
+                        // The resource does not exist on this URL; switching proxy
+                        // routes or retrying cannot fix it and only delays callers
+                        // (e.g. Gelbooru thumbnail fallback to /thumbnails/).
+                        proxy.report(fullUrl, proxyValue != null, true)
+                        throw NetworkException("$siteId 返回 HTTP ${result.status}", noRetry = true)
+                    }
                     if (result.status >= 400) {
                         throw NetworkException("$siteId 返回 HTTP ${result.status}")
                     }
@@ -390,6 +397,7 @@ class HttpEngine(
                 } catch (limited: RateLimitedException) {
                     throw limited
                 } catch (error: Exception) {
+                    if ((error as? NetworkException)?.noRetry == true) throw error
                     lastError = error
                     proxy.report(fullUrl, proxyValue != null, false)
                     Logx.w(

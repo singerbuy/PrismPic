@@ -65,7 +65,8 @@ class PostAdapter(
             val showTags = showMeta() && cachedTags.isNotEmpty()
             binding.tags.visibility = if (showTags) android.view.View.VISIBLE else android.view.View.GONE
             if (showTags) {
-                binding.tags.text = cachedTags.take(6).joinToString(" ")
+                binding.tags.text = cachedTags.take(6)
+                    .joinToString(" ") { com.jmcomic.android.core.GlobalTagTranslator.translate(it) }
             }
             if (showMeta() && post.tags.isEmpty() && tagLoader != null &&
                 tagCache[post.key] == null && tagLoading.add(post.key)
@@ -128,6 +129,7 @@ class PostAdapter(
                 url = post.coverUrl,
                 previewUrl = post.coverUrl,
                 sampleUrl = post.sampleUrl,
+                fallbackUrl = post.fallbackCoverUrl.ifBlank { post.previewUrl },
                 width = post.width,
                 height = post.height,
                 ext = post.ext,
@@ -136,7 +138,7 @@ class PostAdapter(
             images.loadThumb(
                 siteId = post.site,
                 item = item,
-                targetPx = coverWidth * 2,
+                targetPx = coverWidth * 3,
                 isActive = {
                     boundKey == post.key
                 },

@@ -16,6 +16,8 @@ data class MediaItem(
     val url: String,
     val previewUrl: String = "",
     val sampleUrl: String = "",
+    /** Optional low-resolution fallback when the primary thumbnail URL is unavailable. */
+    val fallbackUrl: String = "",
     val width: Int = 0,
     val height: Int = 0,
     val ext: String = "jpg",
@@ -75,6 +77,8 @@ data class Post(
     val images: List<MediaItem> = emptyList(),
     val kindHint: MediaKind = MediaKind.IMAGE,
     val extra: Map<String, String> = emptyMap(),
+    /** Low-resolution preview retained when [previewUrl] is upgraded to a larger sample. */
+    val fallbackCoverUrl: String = "",
 ) {
     val key: String get() = "$site:$id"
 
@@ -105,7 +109,8 @@ data class Post(
     /** Booru posts have no title: surface the most meaningful tags instead. */
     val displayTitle: String
         get() = title.ifBlank {
-            tags.take(4).joinToString(" ").ifBlank { "#$id" }
+            tags.take(4).joinToString(" ") { com.jmcomic.android.core.GlobalTagTranslator.translate(it) }
+                .ifBlank { "#$id" }
         }
 
     val coverUrl: String
@@ -208,6 +213,7 @@ data class BatchResult(
     val challenge: Boolean = false,
     val challengedUrl: String = "",
     val capability: Boolean = false,
+    val suggestProxy: Boolean = false,
 )
 
 const val BATCH_SIZE = 40

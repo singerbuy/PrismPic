@@ -163,6 +163,12 @@
                 android:layout_height="wrap_content"
                 android:text="@string/show_meta" />
 
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switch_high_quality_thumb"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/high_quality_thumb" />
+
             <TextView
                 android:id="@+id/text_columns"
                 android:layout_width="wrap_content"

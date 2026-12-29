@@ -134,11 +134,14 @@ class AnimePicturesAdapter(
         val rawExt = item.optString("ext", ".jpg")
         val ext = normalizeExt(rawExt, "jpg")
         val erotics = item.optInt("erotics", 0)
+        val smallPreview = "$PREVIEW/${md5.take(3)}/${md5}_cp.avif"
+        val bigPreview = "$PREVIEW/${md5.take(3)}/${md5}_bp.avif"
         return Post(
             site = id,
             id = postId,
-            previewUrl = "$PREVIEW/${md5.take(3)}/${md5}_cp.avif",
-            sampleUrl = "$PREVIEW/${md5.take(3)}/${md5}_bp.avif",
+            previewUrl = if (settings.highQualityThumb) bigPreview else smallPreview,
+            sampleUrl = bigPreview,
+            fallbackCoverUrl = smallPreview,
             // Resolved on detail: the list JSON does not expose file_url.
             fileUrl = "",
             width = item.optInt("width"),

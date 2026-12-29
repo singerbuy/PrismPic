@@ -1,6 +1,7 @@
 package com.jmcomic.android
 
 import android.content.Context
+import com.jmcomic.android.core.PageDiskCache
 import com.jmcomic.android.core.Settings
 import com.jmcomic.android.download.DownloadManager
 import com.jmcomic.android.download.DownloadPlanner
@@ -32,7 +33,7 @@ class AppContainer(context: Context) {
     val cookies = CookieStore(appContext)
     val http = HttpEngine(settings, cookies, proxy)
     val registry = SiteRegistry(appContext, http, settings)
-    val repository = GalleryRepository(registry, settings)
+    val repository = GalleryRepository(registry, settings, PageDiskCache(appContext))
 
     val images = ImageEngine(appContext, http, settings) { siteId -> imageHeaders(siteId) }
     val downloads = DownloadManager(appContext, http, settings, registry)
