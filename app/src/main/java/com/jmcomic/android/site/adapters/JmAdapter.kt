@@ -214,6 +214,36 @@ class JmAdapter(
     private suspend fun apiPost(path: String, form: Map<String, String>): JSONObject =
         JSONObject(apiPostRaw(path, form))
 
+    /** Post that preserves non-200 envelopes so callers can read error messages. */
+    private suspend fun apiPostEnvelope(path: String, form: Map<String, String>): JSONObject {
+        ensureCookies()
+        var last: Exception? = null
+        val hosts = JmDomainManager.apiHosts(settings)
+        for (attempt in 0 until maxOf(6, hosts.size * 2)) {
+            val host = hosts.minByOrNull { hostFailures[it] ?: 0 } ?: hosts[0]
+            try {
+                val text = http.postForm(
+                    siteId = id,
+                    url = "https://$host$path",
+                    form = form,
+                    headers = apiHeaders(),
+                    referer = "https://$host/",
+                    timeoutSec = 25,
+                    retries = 0,
+                )
+                hostFailures.remove(host)
+                return JSONObject(text)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                last = error
+                hostFailures[host] = (hostFailures[host] ?: 0) + 1
+                apiIndex = (apiIndex + 1) % hosts.size
+            }
+        }
+        throw NetworkException("JM 接口暂时不可用：${last?.message ?: "未知错误"}", last)
+    }
+
     // -- layer 1 ---------------------------------------------------------
     override suspend fun search(query: SearchQuery): GalleryPage {
         val raw = normalizeTags(query.tags)
@@ -708,11 +738,26 @@ class JmAdapter(
         if (uid.isBlank()) throw NetworkException("请先登录 JM 账号")
         val daily = api("/daily", mapOf("user_id" to uid))
         val dailyId = daily.optString("daily_id")
-        if (dailyId.isBlank()) throw NetworkException("未获取到签到任务 ID")
+        // Empty daily task list means there is no check-in available today.
+        if (dailyId.isBlank()) return "已签到"
         val form = mutableMapOf("user_id" to uid, "daily_id" to dailyId)
         if (!date.isNullOrBlank()) form["date"] = date
-        val data = apiPost("/daily_chk", form)
-        return data.optString("msg").ifBlank { "签到完成" }
+        val envelope = apiPostEnvelope("/daily_chk", form)
+        val code = envelope.optInt("code", -1)
+        val encrypted = envelope.optString("data")
+        val decrypted = if (encrypted.isBlank()) "" else
+            runCatching { JmCrypto.decryptResponse(encrypted, ts) }.getOrDefault("")
+        val msg = listOfNotNull(
+            envelope.optString("msg").takeIf { it.isNotBlank() },
+            envelope.optString("errorMsg").takeIf { it.isNotBlank() },
+            runCatching { JSONObject(decrypted).optString("msg") }.getOrNull()?.takeIf { it.isNotBlank() },
+            decrypted.takeIf { it.isNotBlank() && it.length <= 80 },
+        ).firstOrNull().orEmpty()
+        if (msg.contains("已签") || msg.contains("重复")) return "已签到"
+        if (code == 200) {
+            return if (msg.contains("成功")) "签到成功" else msg.ifBlank { "签到成功" }
+        }
+        throw NetworkException(msg.ifBlank { "JM 接口返回 code=$code" })
     }
 
     suspend fun toggleFavorite(albumId: String): String {

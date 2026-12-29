@@ -11,8 +11,8 @@ android {
         applicationId = "com.jmcomic.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.1.3"
+        versionCode = 6
+        versionName = "1.1.4"
 
         vectorDrawables.useSupportLibrary = true
         resourceConfigurations += listOf("zh", "en")

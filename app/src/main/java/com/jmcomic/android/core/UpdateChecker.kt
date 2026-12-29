@@ -125,10 +125,11 @@ object UpdateChecker {
         showResultIfAvailable(context, result, manual = false)
     }
 
-    /** Called explicitly from the About page; always performs a network check. */
+    /** Called explicitly from the About page or JM sidebar; always checks and shows feedback. */
     suspend fun manualCheck(context: Context) {
         val settings = (context.applicationContext as JmApp).container.settings
         settings.lastUpdateCheckAt = System.currentTimeMillis()
+        toast(context, context.getString(R.string.update_checking))
         val result = check((context.applicationContext as JmApp).container.http)
         showResultIfAvailable(context, result, manual = true)
     }
@@ -137,7 +138,9 @@ object UpdateChecker {
         when (result) {
             is Result.Available -> {
                 val settings = (context.applicationContext as JmApp).container.settings
-                if (settings.skippedUpdateTag == result.release.tag) return
+                // Skipping a version only silences automatic checks. An explicit
+                // manual check must always respond; otherwise "检查更新" appears broken.
+                if (!manual && settings.skippedUpdateTag == result.release.tag) return
                 showUpdateDialog(context, result.release, settings)
             }
             is Result.UpToDate -> {

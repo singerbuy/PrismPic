@@ -775,7 +775,6 @@ open class HomeFragment : Fragment() {
         menu.menuDomains.setOnClickListener {
             runAction { startActivity(Intent(requireContext(), DomainActivity::class.java)) }
         }
-        menu.menuProfile.setOnClickListener { runAction { showJmProfile() } }
         menu.menuCheckin.setOnClickListener { runAction { doJmCheckIn() } }
         menu.menuAccountFav.setOnClickListener {
             runAction { startActivity(JmFeedActivity.intent(requireContext(), JmFeedActivity.MODE_FAVORITES)) }
@@ -825,8 +824,7 @@ open class HomeFragment : Fragment() {
             .show()
     }
 
-    private fun showJmProfile() {
-        if (!jmModule) return
+    private fun doJmCheckIn() {
         val adapter = container.jmAdapter() ?: return
         if (!adapter.hasSession()) {
             showJmLogin()
@@ -834,8 +832,8 @@ open class HomeFragment : Fragment() {
         }
         if (container.settings.jmUserId.isBlank()) {
             MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.jm_profile)
-                .setMessage("当前是旧版登录会话，缺少 UID。请重新登录一次以同步用户资料。")
+                .setTitle("每日签到")
+                .setMessage("请先通过「JM 账号」登录一次以同步 UID，再执行签到。")
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.login) { _, _ -> showJmLogin() }
                 .show()
@@ -843,39 +841,27 @@ open class HomeFragment : Fragment() {
         }
         viewLifecycleOwner.lifecycleScope.launch {
             val result = runCatching {
-                withContext(Dispatchers.IO) { adapter.profile() }
-            }
-            result.onSuccess { profile ->
-                MaterialAlertDialogBuilder(requireContext())
-                    .setTitle(R.string.jm_profile)
-                    .setMessage(profileText(profile))
-                    .setPositiveButton(R.string.close, null)
-                    .show()
-            }.onFailure { binding.root.showSnack(it.message ?: "资料加载失败") }
-        }
-    }
-
-    private fun profileText(profile: JSONObject): String = buildString {
-        append("用户名：").append(profile.optString("username").ifBlank { "-" }).append("\n")
-        append("UID：").append(profile.optString("uid").ifBlank { "-" }).append("\n")
-        append("等级：").append(profile.optString("level")).append(" ")
-        append(profile.optString("level_name")).append("\n")
-        append("金币：").append(profile.optString("coin")).append("\n")
-        append("经验：").append(profile.optString("exp"))
-    }
-
-    private fun doJmCheckIn() {
-        val adapter = container.jmAdapter() ?: return
-        if (!adapter.hasSession()) {
-            showJmLogin()
-            return
-        }
-        viewLifecycleOwner.lifecycleScope.launch {
-            val result = runCatching {
                 withContext(Dispatchers.IO) { adapter.checkIn() }
             }
-            result.onSuccess { binding.root.showSnack(it) }
-                .onFailure { binding.root.showSnack(it.message ?: "签到失败") }
+            result.onSuccess { raw ->
+                val text = when {
+                    raw.contains("已签") || raw.contains("重复") -> "已签到"
+                    raw.contains("成功") || raw == "签到完成" -> "签到成功"
+                    else -> raw
+                }
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle("每日签到")
+                    .setMessage(text)
+                    .setPositiveButton(R.string.close, null)
+                    .show()
+            }.onFailure { error ->
+                val text = error.message ?: "签到失败"
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle("每日签到")
+                    .setMessage(if (text.contains("已签")) "已签到" else text)
+                    .setPositiveButton(R.string.close, null)
+                    .show()
+            }
         }
     }
 
