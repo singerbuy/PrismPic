@@ -775,6 +775,7 @@ open class HomeFragment : Fragment() {
         menu.menuDomains.setOnClickListener {
             runAction { startActivity(Intent(requireContext(), DomainActivity::class.java)) }
         }
+        menu.menuProfile.setOnClickListener { runAction { showJmProfile() } }
         menu.menuCheckin.setOnClickListener { runAction { doJmCheckIn() } }
         menu.menuAccountFav.setOnClickListener {
             runAction { startActivity(JmFeedActivity.intent(requireContext(), JmFeedActivity.MODE_FAVORITES)) }
@@ -822,6 +823,45 @@ open class HomeFragment : Fragment() {
                 }
             }
             .show()
+    }
+
+    private fun showJmProfile() {
+        if (!jmModule) return
+        val adapter = container.jmAdapter() ?: return
+        if (!adapter.hasSession()) {
+            showJmLogin()
+            return
+        }
+        if (container.settings.jmUserId.isBlank()) {
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.jm_profile)
+                .setMessage("当前是旧版登录会话，缺少 UID。请重新登录一次以同步用户资料。")
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.login) { _, _ -> showJmLogin() }
+                .show()
+            return
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { adapter.profile() }
+            }
+            result.onSuccess { profile ->
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle(R.string.jm_profile)
+                    .setMessage(profileText(profile))
+                    .setPositiveButton(R.string.close, null)
+                    .show()
+            }.onFailure { binding.root.showSnack(it.message ?: "资料加载失败") }
+        }
+    }
+
+    private fun profileText(profile: JSONObject): String = buildString {
+        append("用户名：").append(profile.optString("username").ifBlank { "-" }).append("\n")
+        append("UID：").append(profile.optString("uid").ifBlank { "-" }).append("\n")
+        append("等级：").append(profile.optString("level")).append(" ")
+        append(profile.optString("level_name")).append("\n")
+        append("金币：").append(profile.optString("coin")).append("\n")
+        append("经验：").append(profile.optString("exp"))
     }
 
     private fun doJmCheckIn() {

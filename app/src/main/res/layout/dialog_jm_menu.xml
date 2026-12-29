@@ -225,6 +225,20 @@
                 android:background="@color/divider" />
 
             <LinearLayout
+                android:id="@+id/menu_profile"
+                style="@style/JmMenuRow">
+
+                <ImageView
+                    style="@style/JmMenuIcon"
+                    android:src="@drawable/ic_nav_person"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    style="@style/JmMenuLabel"
+                    android:text="@string/jm_profile" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:id="@+id/menu_checkin"
                 style="@style/JmMenuRow">
 
