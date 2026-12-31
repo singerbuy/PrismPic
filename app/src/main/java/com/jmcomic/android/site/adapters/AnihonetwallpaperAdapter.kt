@@ -1,5 +1,7 @@
 package com.jmcomic.android.site.adapters
 
+import com.jmcomic.android.core.sharedRegex
+
 import com.jmcomic.android.core.Settings
 import com.jmcomic.android.core.TextUtils
 import com.jmcomic.android.data.model.GalleryPage
@@ -46,7 +48,7 @@ class AnihonetwallpaperAdapter(
             val img = el.selectFirst(".thumbnail-image") ?: return@forEach
             val preview = TextUtils.resolve(BASE, img.attr("data-src").ifBlank { img.attr("src") })
             if (href.isBlank() || preview.isBlank()) return@forEach
-            val postId = Regex("(\\d+)").find(href)?.groupValues?.get(1) ?: return@forEach
+            val postId = sharedRegex("(\\d+)").find(href)?.groupValues?.get(1) ?: return@forEach
             val file = originalUrl(preview)
             val width = TextUtils.toInt(img.attr("width"), 0)
             val height = TextUtils.toInt(img.attr("height"), 0)
@@ -75,11 +77,11 @@ class AnihonetwallpaperAdapter(
     }
 
     private fun originalUrl(preview: String): String {
-        return if (Regex("i\\d+\\.wp\\.com/").containsMatchIn(preview)) {
-            preview.replace(Regex("i\\d+\\.wp\\.com/"), "")
-                .replace(Regex("\\?fit=\\d+,\\d+"), "")
+        return if (sharedRegex("i\\d+\\.wp\\.com/").containsMatchIn(preview)) {
+            preview.replace(sharedRegex("i\\d+\\.wp\\.com/"), "")
+                .replace(sharedRegex("\\?fit=\\d+,\\d+"), "")
         } else {
-            preview.replace(Regex("-\\d+x\\d+\\.(jpg|jpeg|png|webp)", RegexOption.IGNORE_CASE), ".$1")
+            preview.replace(sharedRegex("(?i)-\\d+x\\d+\\.(jpg|jpeg|png|webp)"), ".$1")
         }
     }
 

@@ -1,5 +1,7 @@
 package com.jmcomic.android.site.adapters
 
+import com.jmcomic.android.core.sharedRegex
+
 import com.jmcomic.android.core.ParseException
 import com.jmcomic.android.core.Settings
 import com.jmcomic.android.core.TextUtils
@@ -187,7 +189,7 @@ class GelbooruAdapter(
         if (anchor == null || image == null) return null
         val href = anchor.attr("href")
         val rawId = anchor.id().ifBlank {
-            Regex("id=(\\d+)").find(href)?.groupValues?.get(1).orEmpty()
+            sharedRegex("id=(\\d+)").find(href)?.groupValues?.get(1).orEmpty()
         }
         val postId = rawId.removePrefix("p")
         if (postId.isBlank()) return null
@@ -210,7 +212,7 @@ class GelbooruAdapter(
         // Thumbnails are always .jpg; the original may be png/gif/webp/video.
         // Leave fileUrl empty so detail() resolves the exact original on demand.
         val sampleUrl = thumb.replace("/thumbnails/", "/samples/")
-            .replace(Regex("/thumbnail_(?=[^/]+$)"), "/sample_")
+            .replace(sharedRegex("/thumbnail_(?=[^/]+$)"), "/sample_")
             .takeIf { it != thumb }.orEmpty()
         val isVideo = title.contains("video", ignoreCase = true) ||
             card.selectFirst("video") != null

@@ -19,6 +19,9 @@ class PageDiskCache(context: Context) {
 
     private val dir = File(context.applicationContext.cacheDir, "pages").apply { mkdirs() }
 
+    /** Trimming walks every shard, so it is batched instead of running on each write. */
+    private val writesSinceTrim = java.util.concurrent.atomic.AtomicInteger(0)
+
     fun read(key: String): CachedPage? {
         val file = fileFor(key)
         if (!file.exists()) return null
@@ -56,13 +59,12 @@ class PageDiskCache(context: Context) {
         runCatching {
             val file = fileFor(key)
             file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(json.toString(), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(json.toString(), Charsets.UTF_8)
-                tmp.delete()
+            // Atomic replace: a crash mid-write must never leave truncated JSON.
+            AtomicFiles.writeText(file, json.toString())
+            if (writesSinceTrim.incrementAndGet() >= TRIM_EVERY_WRITES) {
+                writesSinceTrim.set(0)
+                trim()
             }
-            trim()
         }.onFailure { error ->
             Logx.w("PageCache", "write failed", error)
         }
@@ -73,7 +75,7 @@ class PageDiskCache(context: Context) {
     }
 
     fun clear() {
-        runCatching { dir.listFiles()?.forEach { it.delete() } }
+        runCatching { PageCacheFiles.clearSharded(dir) }
     }
 
     private fun fileFor(key: String): File {
@@ -161,5 +163,6 @@ class PageDiskCache(context: Context) {
 
     companion object {
         private const val MAX_FILES = 120
+        private const val TRIM_EVERY_WRITES = 8
     }
 }

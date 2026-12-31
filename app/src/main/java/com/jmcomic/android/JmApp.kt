@@ -26,7 +26,10 @@ class JmApp : Application() {
         // rate gate for >10s and delay the first JM list request. Domain
         // selection is now learned lazily from the first successful API call;
         // users can still run a full test in Settings -> JM domain test.
-        Thread { runCatching { GlobalTagTranslator.init(this) } }.start()
+        Thread {
+            runCatching { GlobalTagTranslator.init(this) }
+            runCatching { com.jmcomic.android.ui.eh.EhTagTranslator.preload(this) }
+        }.start()
         // Disk trimming walks the whole thumbnail cache; defer it so it never
         // competes with first-screen thumbnail reads and JSON decoding.
         Handler(Looper.getMainLooper()).postDelayed({

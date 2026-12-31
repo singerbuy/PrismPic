@@ -1,5 +1,7 @@
 package com.jmcomic.android.site.adapters
 
+import com.jmcomic.android.core.sharedRegex
+
 import com.jmcomic.android.core.Settings
 import com.jmcomic.android.core.TextUtils
 import com.jmcomic.android.data.model.AlbumContent
@@ -84,11 +86,11 @@ class CosplayteleAdapter(
             timeoutSec = 30,
             retries = 2,
         )
-        val encrypted = Regex("const\\s+videoURL\\s*=\\s*['\"]([^'\"]+)['\"]").find(html)
-        val keyMatch = Regex("decryptLink\\s*\\(\\s*videoURL\\s*,\\s*['\"]([0-9a-fA-F]+)['\"]\\s*\\)")
+        val encrypted = sharedRegex("const\\s+videoURL\\s*=\\s*['\"]([^'\"]+)['\"]").find(html)
+        val keyMatch = sharedRegex("decryptLink\\s*\\(\\s*videoURL\\s*,\\s*['\"]([0-9a-fA-F]+)['\"]\\s*\\)")
             .find(html)
         if (encrypted == null || keyMatch == null) {
-            Regex("https?://[^'\"\\s]+\\.m3u8(?:\\?[^'\"\\s]*)?").find(html)?.let {
+            sharedRegex("https?://[^'\"\\s]+\\.m3u8(?:\\?[^'\"\\s]*)?").find(html)?.let {
                 videoCache[item.embedUrl] = it.value
                 return it.value
             }

@@ -180,8 +180,8 @@ class JmCommentsActivity : AppCompatActivity() {
     }
 
     private fun stripHtml(text: String): String = text
-        .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("<[^>]+>"), "")
+        .replace(HTML_BR, "\n")
+        .replace(HTML_TAG, "")
         .replace("&nbsp;", " ")
         .trim()
 
@@ -191,5 +191,7 @@ class JmCommentsActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_ALBUM_ID = "album_id"
+        private val HTML_BR = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+        private val HTML_TAG = Regex("<[^>]+>")
     }
 }

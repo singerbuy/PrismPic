@@ -61,7 +61,7 @@ class JmFeedActivity : AppCompatActivity() {
             showMeta = { true },
             onClick = { openDetail(it) },
             onDownload = { post ->
-                container.enqueuePost(post)
+                container.downloads.enqueue(container.enqueuePost(post))
                 Toast.makeText(this, R.string.download_enqueued, Toast.LENGTH_SHORT).show()
             },
         )
@@ -109,18 +109,21 @@ class JmFeedActivity : AppCompatActivity() {
         binding.empty.visibility = View.GONE
         lifecycleScope.launch {
             val result = runCatching {
-                val jm = container.jmAdapter() ?: error("JM 模块不可用")
-                when (mode) {
-                    MODE_FAVORITES -> jm.accountFavorites(page, folderId)
-                    MODE_TRACKING -> jm.tracking(page)
-                    MODE_WATCHLIST -> jm.watchList(page)
-                    MODE_WEEK -> jm.weekPage(page)
-                    MODE_LATEST -> jm.latestPage(page)
-                    MODE_SERIAL -> jm.weekPage(page, "another")
-                    MODE_BATCH -> jm.postsByIds(batchIds)
-                    MODE_RANKING -> jm.ranking("week", page)
-                    MODE_SEARCH -> jm.search(SearchQuery(tags = query, page = page))
-                    else -> jm.randomPage()
+                // Adapter methods parse JSON envelopes; keep them off the main thread.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val jm = container.jmAdapter() ?: error("JM 模块不可用")
+                    when (mode) {
+                        MODE_FAVORITES -> jm.accountFavorites(page, folderId)
+                        MODE_TRACKING -> jm.tracking(page)
+                        MODE_WATCHLIST -> jm.watchList(page)
+                        MODE_WEEK -> jm.weekPage(page)
+                        MODE_LATEST -> jm.latestPage(page)
+                        MODE_SERIAL -> jm.weekPage(page, "another")
+                        MODE_BATCH -> jm.postsByIds(batchIds)
+                        MODE_RANKING -> jm.ranking("week", page)
+                        MODE_SEARCH -> jm.search(SearchQuery(tags = query, page = page))
+                        else -> jm.randomPage()
+                    }
                 }
             }
             loading = false
@@ -128,7 +131,11 @@ class JmFeedActivity : AppCompatActivity() {
             result.onSuccess { data: GalleryPage ->
                 hasMore = data.hasMore && mode != MODE_RANDOM && mode != MODE_BATCH
                 page += 1
-                val merged = if (reset) data.posts else adapter.currentList + data.posts
+                val merged = if (reset) {
+                    FeedListMerge.merge(emptyList(), data.posts)
+                } else {
+                    FeedListMerge.merge(adapter.currentList, data.posts)
+                }
                 adapter.submitList(merged)
                 if (merged.isEmpty()) {
                     binding.empty.visibility = View.VISIBLE

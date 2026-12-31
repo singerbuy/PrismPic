@@ -87,6 +87,9 @@ open class HomeFragment : Fragment() {
     private var isEhCardAdapter = false
     private var singleColumnList = false
     private var restoredScroll = false
+    /** Last site/count the site chip strip was synced for. */
+    private var chipsSiteId = ""
+    private var chipsChildCount = -1
 
     private val webLoginLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -398,10 +401,14 @@ open class HomeFragment : Fragment() {
             },
         )
 
-        for (index in 0 until binding.siteChips.childCount) {
-            val chip = binding.siteChips.getChildAt(index) as? Chip ?: continue
-            val checked = chip.tag == state.siteId
-            if (chip.isChecked != checked) chip.isChecked = checked
+        if (state.siteId != chipsSiteId || chipsChildCount != binding.siteChips.childCount) {
+            chipsSiteId = state.siteId
+            chipsChildCount = binding.siteChips.childCount
+            for (index in 0 until binding.siteChips.childCount) {
+                val chip = binding.siteChips.getChildAt(index) as? Chip ?: continue
+                val checked = chip.tag == state.siteId
+                if (chip.isChecked != checked) chip.isChecked = checked
+            }
         }
     }
 
@@ -422,10 +429,23 @@ open class HomeFragment : Fragment() {
         binding.recycler.recycledViewPool.setMaxRecycledViews(0, 24)
         val list = useListLayout(siteId)
         val ehCards = siteId == "eh"
-        if (list == isJmList && ehCards == isEhCardAdapter && binding.recycler.adapter != null) return
+        val singleColumn = siteId in COSPLAY_STYLE_SITES
+        if (ListLayoutPolicy.canReuseAdapter(
+                hasAdapter = binding.recycler.adapter != null,
+                list = list,
+                prevList = isJmList,
+                ehCards = ehCards,
+                prevEhCards = isEhCardAdapter,
+                singleColumn = singleColumn,
+                prevSingleColumn = singleColumnList,
+            )
+        ) {
+            updateListSpans(binding.recycler.width)
+            return
+        }
         isJmList = list
         isEhCardAdapter = ehCards
-        singleColumnList = siteId in COSPLAY_STYLE_SITES
+        singleColumnList = singleColumn
         restoredScroll = false
         binding.recycler.adapter = null
         val width = binding.recycler.width.takeIf { it > 0 }
@@ -1001,115 +1021,6 @@ open class HomeFragment : Fragment() {
             .show()
     }
 
-    private fun showJmFilterDialog() {
-        val context = requireContext()
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(context.dp(18), context.dp(12), context.dp(18), context.dp(4))
-        }
-        val loading = TextView(context).apply {
-            text = getString(R.string.jm_filter_loading)
-            setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
-            textSize = 13f
-            setPadding(0, context.dp(12), 0, context.dp(12))
-        }
-        root.addView(loading)
-        val scroll = ScrollView(context).apply { addView(root) }
-        val dialog = MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.jm_filter)
-            .setView(scroll)
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.jm_filter_apply, null)
-            .create()
-        dialog.show()
-        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled = false
-
-        viewLifecycleOwner.lifecycleScope.launch {
-            val catalog = withContext(Dispatchers.IO) {
-                runCatching { container.jmAdapter()?.categories() }.getOrNull()
-            }
-            if (!isAdded || _binding == null) return@launch
-            if (catalog == null || (catalog.categories.isEmpty() && catalog.tagGroups.isEmpty())) {
-                loading.text = "分类同步失败，请稍后重试"
-                return@launch
-            }
-            root.removeAllViews()
-            buildJmFilterContent(root, catalog, dialog)
-            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled = true
-        }
-    }
-
-    private fun buildJmFilterContent(
-        root: LinearLayout,
-        catalog: JmFilterCatalog,
-        dialog: androidx.appcompat.app.AlertDialog,
-    ) {
-        val context = requireContext()
-        val selected = viewModel.state.value
-        fun heading(text: Int) {
-            root.addView(TextView(context).apply {
-                this.text = getString(text)
-                setTextColor(ContextCompat.getColor(context, R.color.text_primary))
-                textSize = 13f
-                setPadding(0, context.dp(12), 0, context.dp(4))
-            })
-        }
-
-        heading(R.string.jm_filter_type)
-        val categories = ChipGroup(context).apply {
-            isSingleSelection = true
-            chipSpacingVertical = context.dp(2)
-        }
-        val allCategory = Chip(context).apply {
-            text = getString(R.string.jm_filter_all)
-            tag = JmCategory("", getString(R.string.jm_filter_all), "")
-            isCheckable = true
-        }
-        categories.addView(allCategory)
-        catalog.categories.forEach { category ->
-            categories.addView(Chip(context).apply {
-                text = category.name
-                tag = category
-                isCheckable = true
-                if (selected.jmCategorySlug == category.slug) isChecked = true
-            })
-        }
-        if (selected.jmCategorySlug.isBlank()) {
-            allCategory.isChecked = true
-        }
-        root.addView(categories)
-
-        heading(R.string.jm_filter_tag_multi)
-        val tagGroup = ChipGroup(context).apply {
-            isSingleSelection = false
-            chipSpacingVertical = context.dp(2)
-        }
-        val selectedTags = selected.jmTag.split(',').map { it.trim() }.filter { it.isNotBlank() }
-        catalog.tagGroups.flatMap { it.tags }.distinct().forEach { tag ->
-            tagGroup.addView(Chip(context).apply {
-                text = com.jmcomic.android.core.GlobalTagTranslator.translate(tag)
-                this.tag = tag
-                isCheckable = true
-                if (tag in selectedTags) isChecked = true
-            })
-        }
-        root.addView(tagGroup)
-
-        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val category = (categories.selectedChip()?.tag as? JmCategory)
-                ?.takeIf { it.slug.isNotBlank() }
-            val tags = tagGroup.checkedChipIds.mapNotNull { id ->
-                (tagGroup.findViewById<Chip>(id)?.tag as? String)?.takeIf { it.isNotBlank() }
-            }
-            viewModel.setJmFilter(
-                categorySlug = category?.slug.orEmpty(),
-                categoryName = category?.name.orEmpty(),
-                tag = tags.joinToString(","),
-            )
-            dialog.dismiss()
-        }
-    }
-
     private fun openSingle(
         post: com.jmcomic.android.data.model.Post,
         items: List<com.jmcomic.android.data.model.MediaItem>,
@@ -1161,6 +1072,8 @@ open class HomeFragment : Fragment() {
                 binding.siteScroll.smoothScrollTo((chip.left - requireContext().dp(16)).coerceAtLeast(0), 0)
             }
         }
+        chipsSiteId = selected
+        chipsChildCount = binding.siteChips.childCount
     }
 
     private fun showPeriodMenu() {
@@ -1263,37 +1176,37 @@ open class HomeFragment : Fragment() {
                         dialog.dismiss()
                         return@launch
                     }
-                    runCatching { adapter.login(username, password) }
-                        .onSuccess { name ->
-                            dialog.dismiss()
-                            updateJmAccountMenu()
-                            viewLifecycleOwner.lifecycleScope.launch {
+                    // Login parses JSON envelopes; keep it off the main dispatcher.
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { adapter.login(username, password) }
+                    }
+                    if (_binding == null || !isAdded) return@launch
+                    result.onSuccess { name ->
+                        dialog.dismiss()
+                        updateJmAccountMenu()
+                        binding.root.showSnack(getString(R.string.login_success, name))
+                        viewLifecycleOwner.lifecycleScope.launch {
+                            withContext(Dispatchers.IO) {
                                 runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        container.jmAdapter()?.watchList(1)
-                                    }
-                                }.onSuccess { page ->
-                                    page?.posts?.let { posts ->
-                                        container.jmLocal.mergeAccountHistory(
-                                            posts.map { post ->
-                                                com.jmcomic.android.data.JmHistoryEntry(
-                                                    albumId = post.id,
-                                                    title = post.title,
-                                                    author = post.author,
-                                                    coverUrl = post.previewUrl,
-                                                    updatedAt = 0L,
-                                                )
-                                            },
-                                        )
-                                    }
+                                    val page = container.jmAdapter()?.watchList(1) ?: return@runCatching
+                                    container.jmLocal.mergeAccountHistory(
+                                        page.posts.map { post ->
+                                            com.jmcomic.android.data.JmHistoryEntry(
+                                                albumId = post.id,
+                                                title = post.title,
+                                                author = post.author,
+                                                coverUrl = post.previewUrl,
+                                                updatedAt = 0L,
+                                            )
+                                        },
+                                    )
                                 }
                             }
-                            binding.root.showSnack(getString(R.string.login_success, name))
                         }
-                        .onFailure { error ->
-                            dialogBinding.loginProgress.visibility = View.GONE
-                            binding.root.showSnack("登录失败：${error.message}")
-                        }
+                    }.onFailure { error ->
+                        dialogBinding.loginProgress.visibility = View.GONE
+                        binding.root.showSnack("登录失败：${error.message}")
+                    }
                 }
             }
         }
@@ -1328,22 +1241,39 @@ open class HomeFragment : Fragment() {
         val menu = binding.toolbar.menu
         menu.findItem(R.id.action_downloads)?.isVisible = !jmModule
         menu.findItem(R.id.action_settings)?.isVisible = !jmModule
-        listOf(
-            R.id.action_login,
-            R.id.action_jm_history,
-            R.id.action_jm_favorites,
-            R.id.action_jm_random,
-            R.id.action_jm_week,
-            R.id.action_jm_comments,
-            R.id.action_jm_tracking,
-            R.id.action_jm_domains,
-            R.id.action_jm_ranking,
-        ).forEach { id -> menu.findItem(id)?.isVisible = false }
+        for (id in HIDDEN_JM_MENU_ITEMS) {
+            menu.findItem(id)?.isVisible = false
+        }
     }
 
     private fun refreshContinueCard() {
+        if (!jmModule && !ehModule) {
+            binding.jmContinueCard.visibility = View.GONE
+            return
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            val ehEntry = if (ehModule) {
+                withContext(Dispatchers.IO) { container.ehLocal.lastHistory() }
+            } else {
+                null
+            }
+            val jmEntry = if (jmModule) {
+                withContext(Dispatchers.IO) {
+                    container.jmLocal.histories().firstOrNull { it.chapterId.isNotBlank() }
+                }
+            } else {
+                null
+            }
+            if (_binding != null && isAdded) renderContinueCard(ehEntry, jmEntry)
+        }
+    }
+
+    private fun renderContinueCard(
+        ehEntry: com.jmcomic.android.data.EhLocalStore.History?,
+        jmEntry: JmHistoryEntry?,
+    ) {
         if (ehModule) {
-            val entry = container.ehLocal.lastHistory()
+            val entry = ehEntry
             if (entry == null) {
                 binding.jmContinueCard.visibility = View.GONE
                 return
@@ -1375,7 +1305,7 @@ open class HomeFragment : Fragment() {
             binding.jmContinueCard.visibility = View.GONE
             return
         }
-        val entry = container.jmLocal.histories().firstOrNull { it.chapterId.isNotBlank() }
+        val entry = jmEntry
         if (entry == null) {
             binding.jmContinueCard.visibility = View.GONE
             return
@@ -1835,6 +1765,17 @@ open class HomeFragment : Fragment() {
         const val MODULE_GALLERY = "gallery"
         const val MODULE_EH = "eh"
         val COSPLAY_STYLE_SITES = setOf("cosplaytele", "misskon", "hentaicosplay", "everia")
+        private val HIDDEN_JM_MENU_ITEMS = intArrayOf(
+            R.id.action_login,
+            R.id.action_jm_history,
+            R.id.action_jm_favorites,
+            R.id.action_jm_random,
+            R.id.action_jm_week,
+            R.id.action_jm_comments,
+            R.id.action_jm_tracking,
+            R.id.action_jm_domains,
+            R.id.action_jm_ranking,
+        )
 
         fun newInstance(module: String): HomeFragment = HomeFragment().apply {
             arguments = Bundle().apply { putString(ARG_MODULE, module) }

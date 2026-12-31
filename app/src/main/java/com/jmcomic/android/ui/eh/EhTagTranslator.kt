@@ -1,7 +1,6 @@
 package com.jmcomic.android.ui.eh
 
 import android.content.Context
-import android.util.Base64
 
 /**
  * EhViewer's zh-rCN tag database (asset tag-translations-zh-rCN from
@@ -27,25 +26,19 @@ object EhTagTranslator {
     @Volatile
     private var translations: Map<String, String>? = null
 
+    /** Warm the dictionary on a background thread at app startup. */
+    fun preload(context: Context) {
+        ensure(context)
+    }
+
     private fun ensure(context: Context) {
         if (translations != null) return
         synchronized(this) {
             if (translations != null) return
-            val loaded = HashMap<String, String>(36000)
-            runCatching {
+            val loaded = runCatching {
                 val bytes = context.applicationContext.assets.open(ASSET).use { it.readBytes() }
-                if (bytes.size < 4) return@runCatching
-                val text = String(bytes, 4, bytes.size - 4, Charsets.UTF_8)
-                text.split('\n').forEach { line ->
-                    val split = line.indexOf('\r')
-                    if (split <= 0 || split == line.lastIndex) return@forEach
-                    val key = line.substring(0, split)
-                    val value = runCatching {
-                        String(Base64.decode(line.substring(split + 1), Base64.DEFAULT), Charsets.UTF_8)
-                    }.getOrNull() ?: return@forEach
-                    loaded[key] = value
-                }
-            }
+                EhTagDictionary.parse(bytes)
+            }.getOrDefault(emptyMap())
             translations = loaded
         }
     }

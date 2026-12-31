@@ -39,6 +39,7 @@ import com.jmcomic.android.ui.eh.EhDetailFragment
 import com.jmcomic.android.ui.diversity.DiversityFragment
 import com.jmcomic.android.ui.diversity.DiversityViewerFragment
 import com.jmcomic.android.ui.jm.JmReaderFragment
+import com.jmcomic.android.ui.jm.ReaderChapterHandoff
 import com.jmcomic.android.ui.web.WebLoginActivity
 import com.jmcomic.android.site.adapters.JmAlbumInfo
 import com.jmcomic.android.site.adapters.JmChapter
@@ -437,6 +438,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun openJmReader(info: JmAlbumInfo, chapter: JmChapter, page: Int = 0) {
+        val chapters = info.chapters
+        // Huge chapter lists exceed the Binder transaction limit when put into
+        // a Bundle; keep those in-process and let the reader fall back to
+        // JmReaderViewModel.loadFromAlbum() if the process is recreated.
+        val stashChapters = ReaderChapterHandoff.shouldStash(chapters)
+        if (stashChapters) ReaderChapterHandoff.stash(info.id, chapters)
         val fragment = JmReaderFragment().apply {
             arguments = Bundle().apply {
                 putString(JmReaderFragment.ARG_ALBUM_TITLE, info.title)
@@ -447,10 +454,12 @@ class MainActivity : AppCompatActivity() {
                 putString(JmReaderFragment.ARG_CHAPTER_NAME, chapter.name)
                 putInt(JmReaderFragment.ARG_CHAPTER_INDEX, chapter.index)
                 putInt(JmReaderFragment.ARG_RESUME_PAGE, page)
-                putStringArrayList(
-                    JmReaderFragment.ARG_CHAPTERS,
-                    ArrayList(info.chapters.map { "${it.id}\t${it.name}\t${it.index}" }),
-                )
+                if (!stashChapters) {
+                    putStringArrayList(
+                        JmReaderFragment.ARG_CHAPTERS,
+                        ArrayList(chapters.map { "${it.id}\t${it.name}\t${it.index}" }),
+                    )
+                }
             }
         }
         supportFragmentManager.commit {

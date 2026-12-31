@@ -157,20 +157,22 @@ class MediaPublisher(private val context: Context) {
 
     private fun findExisting(collection: Uri, relativePath: String, fileName: String): Uri? {
         val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.RELATIVE_PATH)
-        val selection = "${MediaStore.MediaColumns.DISPLAY_NAME}=?"
+        // Narrow by folder first: a DISPLAY_NAME-only query scans every image in
+        // the collection. LIKE covers stored paths with or without a trailing slash.
+        val selection = "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
+            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
         return context.contentResolver.query(
             collection,
             projection,
             selection,
-            arrayOf(fileName),
+            arrayOf(fileName, "$relativePath%"),
             null,
         )?.use { cursor ->
             val idColumn = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
             val pathColumn = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
             while (cursor.moveToNext()) {
-                val path = if (pathColumn >= 0) cursor.getString(pathColumn).orEmpty() else ""
-                val normalized = path.trimEnd('/')
-                if (normalized == relativePath || normalized.isEmpty()) {
+                val path = if (pathColumn >= 0) cursor.getString(pathColumn) else null
+                if (MediaStorePathMatcher.matches(relativePath, path)) {
                     return Uri.withAppendedPath(collection, cursor.getLong(idColumn).toString())
                 }
             }

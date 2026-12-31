@@ -20,13 +20,14 @@ import java.util.concurrent.ConcurrentHashMap
 class ProxyController(private val settings: Settings) {
 
     private data class HostRoute(
-        var proxyFailUntil: Long = 0L,
-        var directFailUntil: Long = 0L,
-        var proxyFails: Int = 0,
-        var directFails: Int = 0,
+        @Volatile var proxyFailUntil: Long = 0L,
+        @Volatile var directFailUntil: Long = 0L,
+        @Volatile var proxyFails: Int = 0,
+        @Volatile var directFails: Int = 0,
     )
 
     private val routes = ConcurrentHashMap<String, HostRoute>()
+    private val globs = GlobMatcher()
     private val mutableState = MutableStateFlow(ProxyInfo())
 
     @Volatile
@@ -65,7 +66,7 @@ class ProxyController(private val settings: Settings) {
     fun routesFor(url: String): List<Proxy?> {
         val info = current()
         val host = hostOf(url)
-        if (host.isNotEmpty() && bypassed(host)) return listOf(null)
+        if (host.isNotEmpty() && bypassed(host, info)) return listOf(null)
         if (!info.enabled) return listOf(null)
         val proxy = proxyFrom(info) ?: return listOf(null)
         if (info.mode == ProxyMode.MANUAL) return listOf(proxy)
@@ -80,15 +81,17 @@ class ProxyController(private val settings: Settings) {
         if (host.isEmpty()) return
         val state = routes.getOrPut(host) { HostRoute() }
         val now = System.currentTimeMillis()
-        if (viaProxy) {
-            if (ok) state.proxyFailUntil = 0L else {
-                state.proxyFails++
-                state.proxyFailUntil = now + 45_000L
-            }
-        } else {
-            if (ok) state.directFailUntil = 0L else {
-                state.directFails++
-                state.directFailUntil = now + 45_000L
+        synchronized(state) {
+            if (viaProxy) {
+                if (ok) state.proxyFailUntil = 0L else {
+                    state.proxyFails++
+                    state.proxyFailUntil = now + 45_000L
+                }
+            } else {
+                if (ok) state.directFailUntil = 0L else {
+                    state.directFails++
+                    state.directFailUntil = now + 45_000L
+                }
             }
         }
     }
@@ -157,12 +160,13 @@ class ProxyController(private val settings: Settings) {
     }
 
     // -- helpers ---------------------------------------------------------
-    fun bypassed(host: String): Boolean {
+    fun bypassed(host: String): Boolean = bypassed(host, current())
+
+    private fun bypassed(host: String, info: ProxyInfo): Boolean {
         val value = host.lowercase(Locale.ROOT).trim('.')
         if (value.isEmpty()) return true
         if (value == "localhost" || value == "127.0.0.1" || value == "::1" || value == "0.0.0.0") return true
         if (value.endsWith(".local")) return true
-        val info = current()
         for (pattern in info.bypass) {
             val cleaned = pattern.trim().lowercase(Locale.ROOT)
             if (cleaned.isEmpty()) continue
@@ -184,20 +188,7 @@ class ProxyController(private val settings: Settings) {
         return false
     }
 
-    private fun glob(pattern: String, value: String): Boolean {
-        val regex = buildString {
-            append("^")
-            pattern.forEach { ch ->
-                when (ch) {
-                    '*' -> append(".*")
-                    '?' -> append(".")
-                    else -> append(Regex.escape(ch.toString()))
-                }
-            }
-            append('$')
-        }
-        return Regex(regex).matches(value)
-    }
+    private fun glob(pattern: String, value: String): Boolean = globs.matches(pattern, value)
 
     private fun normalize(value: String): String {
         if (value.contains("://")) return value

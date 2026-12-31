@@ -1,5 +1,7 @@
 package com.jmcomic.android.site.adapters
 
+import com.jmcomic.android.core.sharedRegex
+
 import com.jmcomic.android.core.ParseException
 import com.jmcomic.android.core.Settings
 import com.jmcomic.android.core.TextUtils
@@ -69,7 +71,7 @@ class HentaiCosplayAdapter(
             val rawImage = img.attr("data-src").ifBlank { img.attr("src") }
             val preview = TextUtils.resolve(BASE, rawImage)
             if (preview.isBlank()) return@forEach
-            val slug = Regex("^/image/([^/]+)/?$").find(rawHref)?.groupValues?.get(1)
+            val slug = sharedRegex("^/image/([^/]+)/?$").find(rawHref)?.groupValues?.get(1)
                 ?: href.substringAfter("/image/").trimEnd('/')
             if (slug.isBlank()) return@forEach
             val title = card.selectFirst(".image-list-item-title")?.text()?.trim().orEmpty()
@@ -78,8 +80,8 @@ class HentaiCosplayAdapter(
                     site = id,
                     id = slug,
                     title = title.ifBlank { "HentaiCosplay $slug" },
-                    previewUrl = preview.replace(Regex("/p=[^/]+/"), "/p=700/"),
-                    sampleUrl = preview.replace(Regex("/p=[^/]+/"), "/p=700/"),
+                    previewUrl = preview.replace(sharedRegex("/p=[^/]+/"), "/p=700/"),
+                    sampleUrl = preview.replace(sharedRegex("/p=[^/]+/"), "/p=700/"),
                     width = 1280,
                     height = 1707,
                     ext = "webp",
@@ -137,9 +139,9 @@ class HentaiCosplayAdapter(
     }
 
     private fun thumbOf(url: String, size: String): String {
-        val withSize = url.replace(Regex("/p=[^/]+/"), "/$size/")
+        val withSize = url.replace(sharedRegex("/p=[^/]+/"), "/$size/")
         if (withSize != url) return withSize
-        return url.replace(Regex("/([^/]+)$"), "/$size/$1")
+        return url.replace(sharedRegex("/([^/]+)$"), "/$size/$1")
     }
 
     private fun rankPathOf(token: String): String? {

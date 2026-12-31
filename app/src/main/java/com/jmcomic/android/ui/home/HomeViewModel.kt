@@ -70,6 +70,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private var inFlight = false
     private var bootstrapped = false
     private var lastProxy: String = container.proxy.describe()
+    /** Keys of the posts currently in `_state.posts`; lets loadMore() append incrementally. */
+    private val seenKeys = HashSet<String>()
 
     init {
         viewModelScope.launch {
@@ -111,6 +113,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         nextPage = 1
         adapterHasMore = true
         inFlight = true
+        seenKeys.clear()
         _state.update {
             it.copy(
                 posts = emptyList(),
@@ -136,6 +139,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             inFlight = false
             nextPage = result.nextPage
             adapterHasMore = result.hasMore
+            seenKeys.clear()
+            result.posts.forEach { seenKeys.add(it.key) }
             _state.update {
                 it.copy(
                     posts = result.posts,
@@ -174,12 +179,16 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             inFlight = false
             nextPage = result.nextPage
             adapterHasMore = result.hasMore
-            val merged = LinkedHashMap<String, Post>()
-            snapshot.posts.forEach { merged[it.key] = it }
-            result.posts.forEach { merged.putIfAbsent(it.key, it) }
+            // Append only the unseen posts: the old LinkedHashMap rebuild copied
+            // and re-hashed the whole list on every page.
+            val merged = ArrayList<Post>(snapshot.posts.size + result.posts.size)
+            merged.addAll(snapshot.posts)
+            result.posts.forEach { post ->
+                if (seenKeys.add(post.key)) merged.add(post)
+            }
             _state.update {
                 it.copy(
-                    posts = merged.values.toList(),
+                    posts = merged,
                     loadingMore = false,
                     hasMore = result.hasMore,
                     total = maxOf(it.total, result.total),

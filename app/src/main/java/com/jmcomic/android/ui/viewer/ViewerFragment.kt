@@ -20,7 +20,10 @@ import androidx.viewpager2.widget.ViewPager2
 import com.jmcomic.android.JmApp
 import com.jmcomic.android.R
 import com.jmcomic.android.core.VerificationBus
+import com.jmcomic.android.data.HistoryWriteGate
+import com.jmcomic.android.data.LocalStoreIo
 import com.jmcomic.android.data.model.MediaItem
+import com.jmcomic.android.data.model.Post
 import com.jmcomic.android.databinding.FragmentViewerBinding
 import com.jmcomic.android.media.ImageEngine
 import com.jmcomic.android.ui.MainActivity
@@ -54,6 +57,7 @@ class ViewerFragment : Fragment() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val hideRunnable = Runnable { hideChrome() }
+    private val historyGate = HistoryWriteGate()
 
     private val pageCallback = object : ViewPager2.OnPageChangeCallback() {
         override fun onPageSelected(position: Int) {
@@ -122,7 +126,7 @@ class ViewerFragment : Fragment() {
 
         val initial = albumViewModel.state.value.currentIndex.coerceIn(0, items.lastIndex)
         if (post.site == "eh") {
-            container.ehLocal.saveHistory(post, initial, items.size)
+            saveEhHistory(post, initial, items.size, force = true)
         }
         pagerAdapter = ViewerPagerAdapter(
             siteId = post.site,
@@ -176,22 +180,16 @@ class ViewerFragment : Fragment() {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 albumViewModel.state.collect { state ->
                     if (state.items.isNotEmpty() && state.items != items && state.items.size > items.size) {
-                        // Chapters finished resolving while the viewer was open.
-                        val current = binding.pager.currentItem
-                        pagerAdapter.detachAll()
+                        // Chapters finished resolving while the viewer was open:
+                        // grow the existing adapter in place so already-loaded
+                        // pages and bitmaps are kept instead of rebuilt.
                         items = state.items
                         thumbAdapter.submitList(items)
-                        pagerAdapter = ViewerPagerAdapter(
-                            post.site,
-                            items,
-                            container.images,
-                            videoHost,
-                            onTap = { toggleChrome() },
-                            onLongPress = { confirmDownloadCurrent() },
-                        )
-                        binding.pager.adapter = pagerAdapter
-                        val index = current.coerceIn(0, items.lastIndex)
-                        binding.pager.setCurrentItem(index, false)
+                        pagerAdapter.updateItems(items)
+                        val index = binding.pager.currentItem.coerceIn(0, items.lastIndex)
+                        if (binding.pager.currentItem != index) {
+                            binding.pager.setCurrentItem(index, false)
+                        }
                         thumbAdapter.selectedIndex = index
                         onPageChanged(index, fromSwipe = false)
                     }
@@ -239,10 +237,22 @@ class ViewerFragment : Fragment() {
     override fun onStop() {
         handler.removeCallbacks(hideRunnable)
         if (this::pagerAdapter.isInitialized) pagerAdapter.pauseAll()
+        if (_binding != null && items.isNotEmpty()) {
+            val index = binding.pager.currentItem.coerceIn(0, items.lastIndex)
+            albumViewModel.state.value.post?.takeIf { it.site == "eh" }?.let { target ->
+                saveEhHistory(target, index, items.size, force = true)
+            }
+        }
         val activity = requireActivity() as MainActivity
         activity.setViewerActive(false)
         activity.exitImmersive()
         super.onStop()
+    }
+
+    private fun saveEhHistory(post: Post, index: Int, total: Int, force: Boolean = false) {
+        if (post.site != "eh") return
+        if (!historyGate.shouldWrite("${post.id}:$index", force = force)) return
+        LocalStoreIo.run { container.ehLocal.saveHistory(post, index, total) }
     }
 
     private fun onPageChanged(position: Int, fromSwipe: Boolean = false) {
@@ -250,8 +260,9 @@ class ViewerFragment : Fragment() {
         val index = position.coerceIn(0, items.lastIndex)
         val item = items.getOrNull(index) ?: return
         albumViewModel.setCurrent(index)
-        albumViewModel.state.value.post?.takeIf { it.site == "eh" }?.let {
-            container.ehLocal.saveHistory(it, index, items.size)
+        val total = items.size
+        albumViewModel.state.value.post?.takeIf { it.site == "eh" }?.let { target ->
+            saveEhHistory(target, index, total)
         }
         pagerAdapter.onPageSelected(index)
         thumbAdapter.selectedIndex = index

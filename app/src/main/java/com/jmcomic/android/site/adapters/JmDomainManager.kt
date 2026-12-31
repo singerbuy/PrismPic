@@ -59,17 +59,35 @@ object JmDomainManager {
         "18comic-palworld.club",
     )
 
-    fun apiHosts(settings: Settings): List<String> =
-        settings.jmApiDomains.split(',').map { it.trim() }.filter { it.isNotBlank() }
-            .ifEmpty { API_CANDIDATES }
+    private class HostCache {
+        @Volatile var raw: String? = null
+        @Volatile var parsed: List<String> = emptyList()
+    }
 
-    fun imageHosts(settings: Settings): List<String> =
-        settings.jmImageDomains.split(',').map { it.trim() }.filter { it.isNotBlank() }
-            .ifEmpty { IMAGE_CANDIDATES }
+    private val apiCache = HostCache()
+    private val imageCache = HostCache()
+    private val htmlCache = HostCache()
 
-    fun htmlHosts(settings: Settings): List<String> =
-        settings.jmHtmlDomains.split(',').map { it.trim() }.filter { it.isNotBlank() }
-            .ifEmpty { HTML_CANDIDATES }
+    /**
+     * Parse a comma-separated host list, falling back to built-ins. Kept pure
+     * so the settings string is only split when it actually changed.
+     */
+    fun parseHosts(raw: String, fallback: List<String>): List<String> =
+        raw.split(',').map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { fallback }
+
+    private fun cached(cache: HostCache, raw: String, fallback: List<String>): List<String> {
+        if (cache.raw == raw) return cache.parsed
+        val parsed = parseHosts(raw, fallback)
+        cache.raw = raw
+        cache.parsed = parsed
+        return parsed
+    }
+
+    fun apiHosts(settings: Settings): List<String> = cached(apiCache, settings.jmApiDomains, API_CANDIDATES)
+
+    fun imageHosts(settings: Settings): List<String> = cached(imageCache, settings.jmImageDomains, IMAGE_CANDIDATES)
+
+    fun htmlHosts(settings: Settings): List<String> = cached(htmlCache, settings.jmHtmlDomains, HTML_CANDIDATES)
 
     /** Probe all candidates concurrently. Call from a background dispatcher. */
     suspend fun testAll(http: HttpEngine, settings: Settings): JmDomainReport =

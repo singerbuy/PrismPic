@@ -12,6 +12,7 @@ import com.jmcomic.android.ui.common.applyTopInset
 import com.jmcomic.android.ui.MainActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -25,6 +26,7 @@ class JmLibraryActivity : AppCompatActivity() {
     private val container get() = (application as JmApp).container
     private lateinit var adapter: JmLibraryAdapter
     private var tab: Int = TAB_HISTORY
+    private var loadJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,38 +63,39 @@ class JmLibraryActivity : AppCompatActivity() {
     }
 
     private fun load() {
-        if (tab == TAB_HISTORY && container.jmAdapter()?.hasSession() == true) {
-            loadRows()
-            lifecycleScope.launch {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        container.jmAdapter()?.watchList(1)
-                    }
-                }.onSuccess { page ->
-                    if (page != null) {
-                        container.jmLocal.mergeAccountHistory(
-                            page.posts.map { post ->
-                                com.jmcomic.android.data.JmHistoryEntry(
-                                    albumId = post.id,
-                                    title = post.title,
-                                    author = post.author,
-                                    coverUrl = post.previewUrl,
-                                    updatedAt = 0L,
-                                )
-                            },
+        val targetTab = tab
+        loadJob?.cancel()
+        loadJob = lifecycleScope.launch {
+            val rows = withContext(Dispatchers.IO) { readRows(targetTab) }
+            if (tab != targetTab) return@launch
+            renderRows(targetTab, rows)
+            if (targetTab != TAB_HISTORY) return@launch
+            val jm = container.jmAdapter() ?: return@launch
+            if (!jm.hasSession()) return@launch
+            val page = withContext(Dispatchers.IO) {
+                runCatching { jm.watchList(1) }.getOrNull()
+            } ?: return@launch
+            withContext(Dispatchers.IO) {
+                container.jmLocal.mergeAccountHistory(
+                    page.posts.map { post ->
+                        com.jmcomic.android.data.JmHistoryEntry(
+                            albumId = post.id,
+                            title = post.title,
+                            author = post.author,
+                            coverUrl = post.previewUrl,
+                            updatedAt = 0L,
                         )
-                        if (tab == TAB_HISTORY) loadRows()
-                    }
-                }
+                    },
+                )
             }
-        } else {
-            loadRows()
+            if (tab != targetTab) return@launch
+            val merged = withContext(Dispatchers.IO) { readRows(targetTab) }
+            if (tab == targetTab) renderRows(targetTab, merged)
         }
     }
 
-    private fun loadRows() {
-        binding.progress.visibility = android.view.View.GONE
-        val rows = if (tab == TAB_HISTORY) {
+    private fun readRows(targetTab: Int): List<JmShelfRow> =
+        if (targetTab == TAB_HISTORY) {
             container.jmLocal.histories().map { entry ->
                 JmShelfRow(
                     albumId = entry.albumId,
@@ -116,11 +119,14 @@ class JmLibraryActivity : AppCompatActivity() {
                 )
             }
         }
+
+    private fun renderRows(targetTab: Int, rows: List<JmShelfRow>) {
+        binding.progress.visibility = android.view.View.GONE
         adapter.submitList(rows)
         val empty = rows.isEmpty()
         binding.empty.visibility = if (empty) android.view.View.VISIBLE else android.view.View.GONE
         binding.empty.text = getString(
-            if (tab == TAB_HISTORY) R.string.jm_history_empty else R.string.jm_favorites_empty,
+            if (targetTab == TAB_HISTORY) R.string.jm_history_empty else R.string.jm_favorites_empty,
         )
         binding.recycler.visibility = if (empty) android.view.View.GONE else android.view.View.VISIBLE
     }

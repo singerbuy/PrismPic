@@ -2,6 +2,7 @@ package com.jmcomic.android.site.rule
 
 import com.jmcomic.android.core.Logx
 import com.jmcomic.android.core.ParseException
+import com.jmcomic.android.core.RegexCache
 import com.jmcomic.android.core.Settings
 import com.jmcomic.android.core.TextUtils
 import com.jmcomic.android.data.model.AlbumContent
@@ -51,6 +52,8 @@ class RuleAdapter(
     private val totalPath: String = searchSpec.optString("total_path", "")
     private val pageSize: Int = searchSpec.optInt("page_size", 0)
     private val listSelector: String = searchSpec.optString("list_selector", "")
+    /** Field regexes are compiled once per pattern instead of per card. */
+    private val regexCache = RegexCache()
 
     private val popularOptions: List<JSONObject> =
         (0 until (rule.optJSONArray("popular")?.length() ?: 0)).mapNotNull {
@@ -128,7 +131,7 @@ class RuleAdapter(
         if (method != "GET") {
             throw com.jmcomic.android.core.UnsupportedCapabilityException("声明式规则目前只支持 GET 请求")
         }
-        val params = renderParams(requestQuery, query, page)
+        val params = renderParams(RuleParams.queryFor(request, requestQuery), query, page)
         val referer = this.referer
         val headers = extraHeaders()
         return if (mode == "html") {
@@ -139,7 +142,7 @@ class RuleAdapter(
                 headers = headers,
                 referer = referer,
                 timeoutSec = 25,
-                retries = 3,
+                retries = 1,
                 limiterIntervalSec = rateLimit(),
             )
             val doc = Jsoup.parse(html, baseUrl)
@@ -159,7 +162,7 @@ class RuleAdapter(
                 headers = headers,
                 referer = referer,
                 timeoutSec = 25,
-                retries = 3,
+                retries = 1,
                 limiterIntervalSec = rateLimit(),
             )
             val items = JsonPath.array(data, listPath)
@@ -182,19 +185,13 @@ class RuleAdapter(
         val values = mapOf(
             "@tags" to normalizeTags(query.tags),
             "@page" to page.toString(),
-            "@offset" to (page - 1).coerceAtLeast(0).toString(),
+            "@offset" to RuleParams.offsetFor(page, pageSize).toString(),
             "@limit" to (pageSize.takeIf { it > 0 } ?: 100).toString(),
             "@period" to query.period,
             "@rating" to query.rating,
             "@sort" to query.sort,
         )
-        val result = linkedMapOf<String, String>()
-        source.keys().forEach { key ->
-            var value = source.optString(key)
-            values.forEach { (token, replacement) -> value = value.replace(token, replacement) }
-            result[key] = value
-        }
-        return result
+        return RuleParams.render(source, values)
     }
 
     // -- JSON parsing ----------------------------------------------------
@@ -410,7 +407,7 @@ class RuleAdapter(
         }
         val regex = spec.optString("regex")
         if (regex.isNotBlank()) {
-            value = Regex(regex).find(value)?.let { match ->
+            value = regexCache.get(regex).find(value)?.let { match ->
                 match.groupValues.getOrNull(1) ?: ""
             } ?: ""
         }

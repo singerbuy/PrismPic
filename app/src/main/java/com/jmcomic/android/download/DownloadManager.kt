@@ -19,7 +19,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Queue + resumable download workers + MediaStore publishing.
@@ -44,13 +43,16 @@ class DownloadManager(
     private val map = LinkedHashMap<String, DownloadJob>()
     private val mutableJobs = MutableStateFlow<List<DownloadJob>>(emptyList())
     val jobs: StateFlow<List<DownloadJob>> = mutableJobs
+    /** Sorted snapshot kept in sync with [map]; guarded by [map]'s monitor. */
+    private var snapshot: List<DownloadJob> = emptyList()
+    private var lastEmitAt = 0L
 
     private val mutableActive = MutableStateFlow(0)
     val active: StateFlow<Int> = mutableActive
 
     private val jobRefs = ConcurrentHashMap<String, Job>()
     private val lastProgress = ConcurrentHashMap<String, Long>()
-    private val activeCount = AtomicInteger(0)
+    private val slotPool = DownloadSlotPool { settings.downloadThreads }
 
     init {
         history.load().forEach { map[it.id] = it }
@@ -92,16 +94,14 @@ class DownloadManager(
         created.forEach { job ->
             val ref = scope.launch {
                 semaphore.withPermit {
-                    while (activeCount.get() >= settings.downloadThreads) delay(120)
-                    activeCount.incrementAndGet()
-                    mutableActive.value = activeCount.get()
+                    slotPool.acquire()
+                    mutableActive.value = slotPool.active()
                     try {
                         runJob(job)
                     } finally {
-                        activeCount.decrementAndGet()
-                        mutableActive.value = activeCount.get()
+                        mutableActive.value = slotPool.release()
                         jobRefs.remove(job.id)
-                        if (activeCount.get() == 0) DownloadService.stopIfIdle(appContext)
+                        if (slotPool.active() == 0) DownloadService.stopIfIdle(appContext)
                     }
                 }
             }
@@ -143,15 +143,14 @@ class DownloadManager(
         DownloadService.start(appContext)
         val ref = scope.launch {
             semaphore.withPermit {
-                while (activeCount.get() >= settings.downloadThreads) delay(120)
-                activeCount.incrementAndGet()
-                mutableActive.value = activeCount.get()
+                slotPool.acquire()
+                mutableActive.value = slotPool.active()
                 try {
                     runJob(reset)
                 } finally {
-                    activeCount.decrementAndGet()
-                    mutableActive.value = activeCount.get()
+                    mutableActive.value = slotPool.release()
                     jobRefs.remove(id)
+                    if (slotPool.active() == 0) DownloadService.stopIfIdle(appContext)
                 }
             }
         }
@@ -265,7 +264,6 @@ class DownloadManager(
                 }
             }
             temp.delete()
-            lastProgress.remove(job.id)
             synchronized(map) { map[job.id] }?.let { history.record(it) }
         } catch (cancel: CancellationException) {
             temp.delete()
@@ -288,23 +286,35 @@ class DownloadManager(
                 )
             }
             synchronized(map) { map[job.id] }?.let { history.record(it) }
+        } finally {
+            // Also covers cancelled/failed jobs so the throttle map never grows
+            // with every retry.
+            lastProgress.remove(job.id)
         }
     }
 
     // -- state -----------------------------------------------------------
     private fun update(id: String, transform: (DownloadJob) -> DownloadJob) {
+        val now = System.currentTimeMillis()
         synchronized(map) {
             val current = map[id] ?: return
-            map[id] = transform(current)
+            val next = transform(current)
+            if (next == current) return
+            map[id] = next
+            snapshot = DownloadSnapshot.upsert(snapshot, next)
+            if (DownloadEmitPolicy.shouldEmit(current.status, next.status, now - lastEmitAt)) {
+                lastEmitAt = now
+                mutableJobs.value = snapshot
+            }
         }
-        emit()
     }
 
     private fun emit() {
-        val snapshot = synchronized(map) {
-            map.values.sortedByDescending { it.createdAt }
+        synchronized(map) {
+            snapshot = DownloadSnapshot.sorted(map.values)
+            lastEmitAt = System.currentTimeMillis()
+            mutableJobs.value = snapshot
         }
-        mutableJobs.value = snapshot
     }
 
     fun stats(): Pair<Int, Int> {

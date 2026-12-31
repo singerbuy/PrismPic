@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.jmcomic.android.net.ProxyMode
 import com.jmcomic.android.net.UserAgents
-import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * Central preference store. Mirrors the desktop `settings.py` keys (with an
@@ -16,16 +15,9 @@ class Settings(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("jm_settings", Context.MODE_PRIVATE)
 
-    /** Incremented on every write; collectors can refresh dependent UI. */
-    val revision = MutableStateFlow(0)
-
-    private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        revision.value += 1
-    }
-
-    init {
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-    }
+    // Preferences are read on demand at their point of use; no change listener
+    // is registered because every write would otherwise wake a listener (and
+    // bump an unobserved flow) for no consumer.
 
     // -- browsing -------------------------------------------------------
     var site: String

@@ -14,6 +14,7 @@ import com.jmcomic.android.net.UserAgents
 import com.jmcomic.android.ui.common.applyTopInset
 import com.jmcomic.android.ui.common.applyBottomInset
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.google.android.material.textfield.TextInputEditText
@@ -23,6 +24,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var binding: ActivitySettingsBinding
     private val container get() = (application as JmApp).container
     private val settings get() = container.settings
+    private var cacheSizeJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -212,12 +214,16 @@ class SettingsActivity : AppCompatActivity() {
     private fun updateCacheSizes() {
         binding.textCacheThumbs.text = getString(R.string.cache_thumb) + " · …"
         binding.textCacheMedia.text = getString(R.string.cache_media) + " · …"
-        lifecycleScope.launch {
+        // Coalesce repeated refreshes (e.g. clearing thumbnails then media).
+        cacheSizeJob?.cancel()
+        cacheSizeJob = lifecycleScope.launch {
             val sizes = withContext(Dispatchers.IO) {
                 container.images.thumbSizeOnDisk() to container.images.mediaSizeOnDisk()
             }
-            binding.textCacheThumbs.text = getString(R.string.cache_thumb) + " · " + format(sizes.first)
-            binding.textCacheMedia.text = getString(R.string.cache_media) + " · " + format(sizes.second)
+            if (!isFinishing && !isDestroyed) {
+                binding.textCacheThumbs.text = getString(R.string.cache_thumb) + " · " + format(sizes.first)
+                binding.textCacheMedia.text = getString(R.string.cache_media) + " · " + format(sizes.second)
+            }
         }
     }
 
@@ -241,10 +247,15 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        settings.proxyUrl = binding.inputProxyUrl.text?.toString().orEmpty().trim()
-        settings.proxyBypass = binding.inputProxyBypass.text?.toString().orEmpty().trim()
-        settings.defaultUa = binding.inputUa.text?.toString().orEmpty().trim()
+        // Only write back fields that actually changed so onPause does not
+        // schedule redundant SharedPreferences commits.
+        val proxyUrl = binding.inputProxyUrl.text?.toString().orEmpty().trim()
+        if (proxyUrl != settings.proxyUrl) settings.proxyUrl = proxyUrl
+        val proxyBypass = binding.inputProxyBypass.text?.toString().orEmpty().trim()
+        if (proxyBypass != settings.proxyBypass) settings.proxyBypass = proxyBypass
+        val defaultUa = binding.inputUa.text?.toString().orEmpty().trim()
             .ifBlank { UserAgents.DEFAULT }
+        if (defaultUa != settings.defaultUa) settings.defaultUa = defaultUa
         super.onPause()
     }
 }

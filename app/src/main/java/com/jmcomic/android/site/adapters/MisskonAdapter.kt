@@ -1,5 +1,7 @@
 package com.jmcomic.android.site.adapters
 
+import com.jmcomic.android.core.sharedRegex
+
 import com.jmcomic.android.core.ParseException
 import com.jmcomic.android.core.Settings
 import com.jmcomic.android.core.TextUtils
@@ -53,7 +55,7 @@ class MisskonAdapter(
             val link = article.selectFirst(".post-thumbnail a[href], h2.post-box-title a[href]")
                 ?: return@forEach
             val href = link.absUrl("href").ifBlank { TextUtils.resolve(BASE, link.attr("href")) }
-            val idMatch = Regex("/(\\d+)-").find(href) ?: return@forEach
+            val idMatch = sharedRegex("/(\\d+)-").find(href) ?: return@forEach
             val postId = idMatch.groupValues[1]
             val img = article.selectFirst(".post-thumbnail img") ?: return@forEach
             val raw = img.attr("data-src").ifBlank {
@@ -64,7 +66,7 @@ class MisskonAdapter(
             val title = article.selectFirst("h2.post-box-title a")?.text()?.trim()
                 ?.takeIf { it.isNotBlank() } ?: "Misskon $postId"
             val tags = article.select(".post-cats a").mapNotNull { it.text().trim().takeIf(String::isNotBlank) }
-            val count = Regex("\\((\\d+)\\s*photos?\\)", RegexOption.IGNORE_CASE)
+            val count = sharedRegex("(?i)\\((\\d+)\\s*photos?\\)")
                 .find(title)?.groupValues?.get(1)?.toIntOrNull() ?: 0
             posts.add(
                 Post(
@@ -102,7 +104,7 @@ class MisskonAdapter(
         val data = JSONObject(text)
         val html = data.optJSONObject("content")?.optString("rendered").orEmpty()
         val doc = Jsoup.parse(html, BASE)
-        val dimension = Regex("Dimensions:</strong>\\s*(\\d+)\\s*(?:&#215;|×|x)\\s*(\\d+)", RegexOption.IGNORE_CASE)
+        val dimension = sharedRegex("(?i)Dimensions:</strong>\\s*(\\d+)\\s*(?:&#215;|×|x)\\s*(\\d+)")
             .find(html)
         val width = dimension?.groupValues?.get(1)?.toIntOrNull() ?: 2000
         val height = dimension?.groupValues?.get(2)?.toIntOrNull() ?: 3000
@@ -112,7 +114,7 @@ class MisskonAdapter(
         doc.select("img").forEach { img ->
             val raw = img.attr("src").ifBlank { img.attr("data-src") }
             val src = TextUtils.resolve(BASE, raw)
-            if (!Regex("^https?://[^/]*misskon\\.com/", RegexOption.IGNORE_CASE).containsMatchIn(src)) return@forEach
+            if (!sharedRegex("(?i)^https?://[^/]*misskon\\.com/").containsMatchIn(src)) return@forEach
             if (!seen.add(src)) return@forEach
             items.add(
                 MediaItem(

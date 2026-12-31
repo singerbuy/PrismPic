@@ -13,13 +13,11 @@ import com.jmcomic.android.data.model.SiteCapabilities
 import com.jmcomic.android.net.HttpEngine
 import com.jmcomic.android.site.BaseSiteAdapter
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -69,7 +67,7 @@ class EhAdapter(
     }
 
     fun accountId(): String =
-        Regex("ipb_member_id=([^;\\s]+)").find(
+        IPB_MEMBER.find(
             http.cookies.cookieHeader("https://forums.e-hentai.org/"),
         )?.groupValues?.get(1).orEmpty()
 
@@ -109,7 +107,7 @@ class EhAdapter(
      *  interstitial instead of the gallery HTML until the nw=1 cookie is set. */
     private fun ensureWarningBypass(host: String) {
         val domain = host.removePrefix("https://").removePrefix("http://").substringBefore('/')
-        if (!http.cookies.cookieHeader("$host/").contains(Regex("(?:^|;\\s*)nw=1(?:;|$)"))) {
+        if (!NW_COOKIE.containsMatchIn(http.cookies.cookieHeader("$host/"))) {
             http.cookies.put(id, "nw", "1", domain = domain, path = "/")
         }
     }
@@ -125,7 +123,7 @@ class EhAdapter(
 
     private fun cursorFrom(doc: Document): String {
         val href = doc.selectFirst("a#dnext")?.attr("href").orEmpty()
-        return Regex("[?&]next=([^&]+)").find(href)?.groupValues?.get(1).orEmpty()
+        return NEXT_PARAM.find(href)?.groupValues?.get(1).orEmpty()
     }
 
     override suspend fun search(query: SearchQuery): GalleryPage {
@@ -197,14 +195,8 @@ class EhAdapter(
     }
 
     private fun languageCode(tags: List<String>, title: String): String {
-        val codes = mapOf(
-            "english" to "EN", "chinese" to "ZH", "japanese" to "JA", "spanish" to "ES",
-            "korean" to "KO", "russian" to "RU", "french" to "FR", "portuguese" to "PT",
-            "thai" to "TH", "vietnamese" to "VI", "german" to "DE", "italian" to "IT",
-            "polish" to "PL", "dutch" to "NL", "hungarian" to "HU",
-        )
         tags.firstOrNull { it.startsWith("language:", ignoreCase = true) }?.let { tag ->
-            codes[tag.substringAfter(':').trim().lowercase()]?.let { return it }
+            LANGUAGE_CODES[tag.substringAfter(':').trim().lowercase()]?.let { return it }
         }
         val lower = title.lowercase()
         return when {
@@ -232,8 +224,7 @@ class EhAdapter(
         doc.select("table.itg tr").forEach { row ->
             val link = row.selectFirst("td.gl3c a[href*='/g/']") ?: return@forEach
             val href = link.absUrl("href").ifBlank { link.attr("href") }
-            val match = Regex("/g/(\\d+)/([0-9a-fA-F]+)/?")
-                .find(href) ?: return@forEach
+            val match = GALLERY_LINK.find(href) ?: return@forEach
             val gid = match.groupValues[1]
             val token = match.groupValues[2]
             val title = row.selectFirst(".glink")?.text()
@@ -249,10 +240,10 @@ class EhAdapter(
             val uploader = row.selectFirst("td.gl4c a")?.text().orEmpty()
             val posted = (row.selectFirst("[id^=posted_]")?.text()
                 ?: row.selectFirst("td.gl2c")?.text().orEmpty())
-                .replace(Regex("\\s+"), " ").trim()
+                .replace(WHITESPACE, " ").trim()
             val language = languageCode(tags, title)
             val pageText = row.select("td.gl4c div").lastOrNull()?.text().orEmpty()
-            val pages = Regex("(\\d+)\\s*pages").find(pageText)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val pages = PAGES_TEXT.find(pageText)?.groupValues?.get(1)?.toIntOrNull() ?: 0
             posts.add(
                 Post(
                     site = id,
@@ -278,8 +269,12 @@ class EhAdapter(
         }
         val nextCursor = cursorFrom(doc)
         synchronized(cursorLock) {
-            if (nextCursor.isNotBlank()) nextCursors[key] = nextCursor
-            else nextCursors.remove(key)
+            if (nextCursor.isNotBlank()) {
+                if (nextCursors.size >= MAX_CURSORS && !nextCursors.containsKey(key)) nextCursors.clear()
+                nextCursors[key] = nextCursor
+            } else {
+                nextCursors.remove(key)
+            }
         }
         return GalleryPage(
             posts = posts,
@@ -290,7 +285,7 @@ class EhAdapter(
     }
 
     override suspend fun album(post: Post, onPartial: (List<MediaItem>) -> Unit): AlbumContent {
-        val match = Regex("/g/(\\d+)/([0-9a-fA-F]+)").find(post.pageUrl.ifBlank { post.id })
+        val match = GALLERY_URL.find(post.pageUrl.ifBlank { post.id })
             ?: throw NetworkException("无效的 EH 画廊地址")
         val gid = match.groupValues[1]
         val token = match.groupValues[2]
@@ -370,8 +365,7 @@ class EhAdapter(
             retries = 1,
             limiterIntervalSec = 0.45,
         )
-        val showKey = Regex("var showkey=\"([0-9a-z]+)\";")
-            .find(firstPageHtml)?.groupValues?.get(1)
+        val showKey = SHOWKEY.find(firstPageHtml)?.groupValues?.get(1)
             ?: throw NetworkException("EH showkey 获取失败")
         // The first /s/ page already carries the resolved image URL; reuse it
         // instead of spending an extra showpage API call on page 1.
@@ -413,22 +407,27 @@ class EhAdapter(
         // Resolve the remaining pages with bounded concurrency. EH's showpage
         // API is the dominant latency of the detail page (one call per page),
         // so serial requests made a 28-page gallery take ~25s.
-        val permits = Semaphore(4)
         val apiUrl = "$host/api.php"
+        val pages = Channel<Int>(Channel.UNLIMITED)
+        (2..pageCount).forEach { pages.trySend(it) }
+        pages.close()
         coroutineScope {
-            (2..pageCount).map { index ->
-                async(Dispatchers.IO) {
-                    val pToken = tokens[index] ?: return@async
-                    permits.withPermit {
+            // Start a fixed number of workers instead of one coroutine per page:
+            // a 1000-page gallery would otherwise allocate ~1000 suspended jobs.
+            repeat(BoundedWorkers.workerCount(pageCount)) {
+                launch(Dispatchers.IO) {
+                    for (index in pages) {
+                        val pToken = tokens[index] ?: continue
                         val url = runCatching {
                             resolvePageImage(gid, index, pToken, showKey, firstPageUrl, apiUrl)
                         }.getOrNull()
                         record(index, url)
                     }
                 }
-            }.awaitAll()
+            }
         }
         if (items.isEmpty()) throw NetworkException("EH 页面图片解析失败")
+        if (albumCache.size >= MAX_ALBUM_CACHE) albumCache.clear()
         albumCache[cacheKey] = AlbumCacheEntry(System.currentTimeMillis(), items.toList())
         return AlbumContent(
             postKey = post.key,
@@ -439,10 +438,10 @@ class EhAdapter(
     }
 
     private fun parsePageCount(html: String): Int? {
-        Regex("Length:</td><td[^>]*>(\\d+)\\s*pages").find(html)?.let {
+        PAGE_COUNT_LENGTH.find(html)?.let {
             return it.groupValues[1].toIntOrNull()
         }
-        Regex("Showing\\s+\\d+\\s*-\\s*\\d+\\s+of\\s+(\\d+)\\s+images").find(html)?.let {
+        PAGE_COUNT_SHOWING.find(html)?.let {
             return it.groupValues[1].toIntOrNull()
         }
         return null
@@ -453,19 +452,23 @@ class EhAdapter(
         gid: String,
         into: MutableMap<Int, String> = mutableMapOf(),
     ): MutableMap<Int, String> {
-        val linkPattern = Regex("/s/([0-9a-fA-F]+)/$gid-(\\d+)")
+        // Single static pattern: group 1 = token, group 2 = gid, group 3 = page.
+        // The old code compiled a gid-specific regex on every call.
+        val linkPattern = PAGE_LINK
         // Gallery markup uses #gdt a[href*='/s/']; fall back to a raw scan for
         // relative or mirror-hosted links.
         val anchors = doc.select("a[href*='/s/']")
         if (anchors.isNotEmpty()) {
             anchors.forEach { anchor ->
                 val m = linkPattern.find(anchor.attr("href")) ?: return@forEach
-                val index = m.groupValues[2].toIntOrNull() ?: return@forEach
+                if (m.groupValues[2] != gid) return@forEach
+                val index = m.groupValues[3].toIntOrNull() ?: return@forEach
                 into.putIfAbsent(index, m.groupValues[1])
             }
         } else {
             linkPattern.findAll(doc.html()).forEach { m ->
-                val index = m.groupValues[2].toIntOrNull() ?: return@forEach
+                if (m.groupValues[2] != gid) return@forEach
+                val index = m.groupValues[3].toIntOrNull() ?: return@forEach
                 into.putIfAbsent(index, m.groupValues[1])
             }
         }
@@ -508,5 +511,26 @@ class EhAdapter(
     private companion object {
         const val ITEMS_PER_GALLERY_PAGE = 20
         const val ALBUM_CACHE_TTL_MS = 10 * 60 * 1000L
+        const val MAX_ALBUM_CACHE = 32
+        const val MAX_CURSORS = 64
+
+        val IPB_MEMBER = Regex("ipb_member_id=([^;\\s]+)")
+        val NW_COOKIE = Regex("(?:^|;\\s*)nw=1(?:;|$)")
+        val NEXT_PARAM = Regex("[?&]next=([^&]+)")
+        val GALLERY_LINK = Regex("/g/(\\d+)/([0-9a-fA-F]+)/?")
+        val GALLERY_URL = Regex("/g/(\\d+)/([0-9a-fA-F]+)")
+        val PAGE_LINK = Regex("/s/([0-9a-fA-F]+)/(\\d+)-(\\d+)")
+        val WHITESPACE = Regex("\\s+")
+        val PAGES_TEXT = Regex("(\\d+)\\s*pages")
+        val SHOWKEY = Regex("var showkey=\"([0-9a-z]+)\";")
+        val PAGE_COUNT_LENGTH = Regex("Length:</td><td[^>]*>(\\d+)\\s*pages")
+        val PAGE_COUNT_SHOWING = Regex("Showing\\s+\\d+\\s*-\\s*\\d+\\s+of\\s+(\\d+)\\s+images")
+
+        val LANGUAGE_CODES = mapOf(
+            "english" to "EN", "chinese" to "ZH", "japanese" to "JA", "spanish" to "ES",
+            "korean" to "KO", "russian" to "RU", "french" to "FR", "portuguese" to "PT",
+            "thai" to "TH", "vietnamese" to "VI", "german" to "DE", "italian" to "IT",
+            "polish" to "PL", "dutch" to "NL", "hungarian" to "HU",
+        )
     }
 }

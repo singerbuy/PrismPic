@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.exifinterface.media.ExifInterface
+import com.jmcomic.android.core.AtomicFiles
 import com.jmcomic.android.core.Logx
 import com.jmcomic.android.core.Settings
 import com.jmcomic.android.core.TextUtils
@@ -49,11 +50,13 @@ class ImageEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val gate = Semaphore(6)
 
-    private val thumbCache = object : LruCache<String, Bitmap>(cacheSizeKb(8)) {
+    private val cacheBudgets = CacheBudget.forDevice(Runtime.getRuntime().maxMemory())
+
+    private val thumbCache = object : LruCache<String, Bitmap>(cacheBudgets.first) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
-    private val originalCache = object : LruCache<String, Bitmap>(cacheSizeKb(5)) {
+    private val originalCache = object : LruCache<String, Bitmap>(cacheBudgets.second) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
@@ -63,11 +66,7 @@ class ImageEngine(
 
     @Volatile
     private var lastTrim = 0L
-
-    private fun cacheSizeKb(divisor: Int): Int {
-        val max = Runtime.getRuntime().maxMemory() / 1024
-        return (max / divisor).toInt().coerceIn(16 * 1024, 256 * 1024)
-    }
+    private val bytesSinceTrim = java.util.concurrent.atomic.AtomicLong(0L)
 
     // -- thumbnails ------------------------------------------------------
     fun loadThumb(
@@ -247,21 +246,19 @@ class ImageEngine(
     ): ByteArray? {
         if (cacheToDisk) {
             val file = mediaFile(siteId, url, ext)
-            if (file.exists() && file.length() > 8) {
+            val length = if (file.exists()) file.length() else 0L
+            if (MediaReadPolicy.shouldDropOversized(length)) {
+                // Stale/oversized cache entry: drop it and re-fetch through the
+                // bounded network path instead of reading it all into memory.
+                runCatching { file.delete() }
+            } else if (MediaReadPolicy.shouldReadDisk(length)) {
                 runCatching { file.setLastModified(System.currentTimeMillis()) }
                 return runCatching { file.readBytes() }.getOrNull()
             }
             val downloaded = fetchBytes(siteId, url, referer) ?: return null
             if (downloaded.size > 8) {
-                runCatching {
-                    file.parentFile?.mkdirs()
-                    val tmp = File(file.parentFile, file.name + ".tmp")
-                    tmp.writeBytes(downloaded)
-                    if (!tmp.renameTo(file)) {
-                        file.writeBytes(downloaded)
-                        tmp.delete()
-                    }
-                }
+                runCatching { AtomicFiles.writeBytes(file, downloaded) }
+                bytesSinceTrim.addAndGet(downloaded.size.toLong())
                 trimIfNeeded()
             }
             return downloaded
@@ -566,15 +563,12 @@ class ImageEngine(
 
     private fun writeThumb(file: File, bitmap: Bitmap) {
         runCatching {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.outputStream().use { out ->
+            // Stream straight into the temp file: avoids the ByteArrayOutputStream
+            // + toByteArray() double copy for every thumbnail.
+            AtomicFiles.write(file) { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
             }
-            if (!tmp.renameTo(file)) {
-                file.delete()
-                tmp.renameTo(file)
-            }
+            bytesSinceTrim.addAndGet(file.length())
         }
     }
 
@@ -598,19 +592,29 @@ class ImageEngine(
 
     private fun trimIfNeeded() {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastTrim < 30_000) return
+        if (!CacheTrimPolicy.shouldTrim(now, lastTrim, bytesSinceTrim.get())) return
         lastTrim = now
-        trimDir(thumbDir, settings.thumbCacheMb.toLong() * 1024 * 1024)
-        trimDir(mediaDir, settings.mediaCacheMb.toLong() * 1024 * 1024)
+        bytesSinceTrim.set(0L)
+        // The directory scans walk both cache trees twice; keep them off the
+        // thread that is currently decoding/writing images.
+        scope.launch {
+            runCatching {
+                trimDir(thumbDir, settings.thumbCacheMb.toLong() * 1024 * 1024)
+                trimDir(mediaDir, settings.mediaCacheMb.toLong() * 1024 * 1024)
+            }
+        }
     }
 
     private fun trimDir(dir: File, maxBytes: Long) {
-        if (!dir.exists()) return
-        val files = dir.walkTopDown().filter { it.isFile }.toList()
-        var total = files.sumOf { it.length() }
+        if (!dir.exists() || maxBytes <= 0) return
+        // First pass only sums sizes; the file list is materialised solely when
+        // the cache is actually over budget.
+        var total = 0L
+        dir.walkTopDown().forEach { if (it.isFile) total += it.length() }
         if (total <= maxBytes) return
-        files.sortedBy { it.lastModified() }.forEach { file ->
-            if (total <= maxBytes) return@forEach
+        val files = dir.walkTopDown().filter { it.isFile }.sortedBy { it.lastModified() }
+        for (file in files) {
+            if (total <= maxBytes) break
             val length = file.length()
             if (file.delete()) total -= length
         }

@@ -14,6 +14,7 @@ import com.jmcomic.android.core.ChallengeException
 import com.jmcomic.android.core.NetworkException
 import com.jmcomic.android.site.SiteRegistry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -41,6 +42,8 @@ class GalleryRepository(
     private val detailCache = LruCache<String, Entry<Post>>(256)
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshing = ConcurrentHashMap.newKeySet<String>()
+    /** Single-flight network fetches keyed by page cache key. */
+    private val fetchInFlight = ConcurrentHashMap<String, CompletableDeferred<GalleryPage>>()
 
     suspend fun fetch(
         siteId: String,
@@ -53,7 +56,7 @@ class GalleryRepository(
         val ttl = settings.pageCacheTtl * 1000L
         if (!force) {
             val cached = pageCache.get(key)
-            if (cached != null && ttl > 0 && now - cached.at <= ttl) {
+            if (cached != null && CacheFreshness.isWithinTtl(now - cached.at, ttl)) {
                 return cached.value
             }
             // In-memory cache dies with the process; disk cache lets a restarted
@@ -68,7 +71,10 @@ class GalleryRepository(
                 }
                 val age = now - disk.savedAt
                 if (age in 0..maxAge) {
-                    pageCache.put(key, Entry(now, disk.page))
+                    pageCache.put(
+                        key,
+                        Entry(CacheFreshness.memoryTimestamp(disk.savedAt, now), disk.page),
+                    )
                     if (age > FRESH_MS && refreshing.add(key)) {
                         refreshScope.launch {
                             try {
@@ -85,11 +91,26 @@ class GalleryRepository(
             }
         }
         val adapter = registry.get(siteId) ?: throw UnsupportedCapabilityException("站点不存在：$siteId")
-        return withContext(Dispatchers.IO) {
-            val page = if (mode == "popular") adapter.popular(query) else adapter.search(query)
-            pageCache.put(key, Entry(System.currentTimeMillis(), page))
-            diskCache?.write(key, page)
-            page
+        // Join an in-flight request for the same key (e.g. background refresh vs
+        // foreground reload) instead of issuing a duplicate network call.
+        fetchInFlight[key]?.let { return it.await() }
+        val deferred = CompletableDeferred<GalleryPage>()
+        val existing = fetchInFlight.putIfAbsent(key, deferred)
+        if (existing != null) return existing.await()
+        try {
+            val page = withContext(Dispatchers.IO) {
+                val page = if (mode == "popular") adapter.popular(query) else adapter.search(query)
+                pageCache.put(key, Entry(System.currentTimeMillis(), page))
+                diskCache?.write(key, page)
+                page
+            }
+            deferred.complete(page)
+            return page
+        } catch (error: Throwable) {
+            deferred.completeExceptionally(error)
+            throw error
+        } finally {
+            fetchInFlight.remove(key, deferred)
         }
     }
 
@@ -108,22 +129,31 @@ class GalleryRepository(
             ?: return BatchResult(error = "站点不存在：$siteId", nextPage = startPage)
         val posts = mutableListOf<Post>()
         var page = startPage.coerceAtLeast(1)
-        var hasMore = false
+        var hasMore = true
         var total = 0
         var capability = false
         try {
             // JM's tag+category filter is applied client-side after /search.
             // A single API page may contain no item of the selected category;
-            // keep scanning until this batch has cards or the API truly ends.
-            val maxRounds = if (siteId == "jm") 24 else 4
-            for (round in 0 until maxRounds) {
-                if (posts.size >= BATCH_SIZE) break
+            // keep scanning until this batch has cards, the API ends, or the
+            // time budget of BatchRoundPolicy is spent.
+            val startedAt = System.nanoTime()
+            var round = 0
+            while (BatchRoundPolicy.shouldStartRound(
+                    round = round,
+                    siteId = siteId,
+                    elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L,
+                    collected = posts.size,
+                    target = BATCH_SIZE,
+                    hasMore = hasMore,
+                )
+            ) {
                 val result = fetch(siteId, mode, query.copy(page = page), force = force)
                 total = maxOf(total, result.total)
                 posts.addAll(result.posts)
                 hasMore = result.hasMore
                 page = maxOf(page, result.page) + 1
-                if (!result.hasMore || posts.size >= BATCH_SIZE) break
+                round++
             }
         } catch (cancel: CancellationException) {
             throw cancel
@@ -186,16 +216,33 @@ class GalleryRepository(
 
     suspend fun detail(post: Post): Post {
         val key = "${post.site}:${post.id}"
-        val cached = detailCache.get(key)
         val ttl = settings.detailCacheTtl * 1000L
-        if (cached != null && ttl > 0 && System.currentTimeMillis() - cached.at <= ttl) {
+        val now = System.currentTimeMillis()
+        val cached = detailCache.get(key)
+        if (cached != null && ttl > 0 && now - cached.at <= ttl) {
             return cached.value
+        }
+        val diskKey = "detail|$key"
+        if (ttl > 0) {
+            val disk = withContext(Dispatchers.IO) { diskCache?.read(diskKey) }
+            val diskPost = disk?.page?.posts?.firstOrNull()
+            if (diskPost != null && now - disk.savedAt in 0..ttl) {
+                detailCache.put(key, Entry(CacheFreshness.memoryTimestamp(disk.savedAt, now), diskPost))
+                return diskPost
+            }
         }
         val adapter = registry.get(post.site) ?: return post
         val detailed = withContext(Dispatchers.IO) {
             runCatching { adapter.detail(post) }.getOrDefault(post)
         }
         detailCache.put(key, Entry(System.currentTimeMillis(), detailed))
+        if (detailed != post) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    diskCache?.write(diskKey, GalleryPage(posts = listOf(detailed), page = 1, hasMore = false))
+                }
+            }
+        }
         return detailed
     }
 

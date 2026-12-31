@@ -10,6 +10,13 @@ object TextUtils {
 
     private val ILLEGAL = Regex("[<>:\"/\\\\|?*\\u0000-\\u001f]")
     private val WHITESPACE = Regex("\\s+")
+    private val SAFE_POST_ID = Regex("[^0-9A-Za-z_-]")
+    private val EXT_IN_URL = Regex("\\.([A-Za-z0-9]{2,5})(?:$|[?#])")
+    private val HTML_BR = Regex("(?i)<br\\s*/?>")
+    private val HTML_TAG = Regex("<[^>]+>")
+    private val MULTI_NEWLINE = Regex("\\n{3,}")
+    private val JM_ID = Regex("^(?i)(?:JM)?(\\d{3,9})$")
+    private val JM_URL_ID = Regex("/(?:album|photo)/(\\d+)")
     private val RESERVED = setOf(
         "CON", "PRN", "AUX", "NUL",
         "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
@@ -29,7 +36,7 @@ object TextUtils {
     }
 
     fun safePostId(value: String): String {
-        val cleaned = value.replace(Regex("[^0-9A-Za-z_-]"), "").trim('.', '_', '-')
+        val cleaned = SAFE_POST_ID.replace(value, "").trim('.', '_', '-')
         return cleaned.take(80).ifBlank { "unknown" }
     }
 
@@ -38,7 +45,7 @@ object TextUtils {
         var ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
         if (ext == "jpeg") ext = "jpg"
         if (ext in IMAGE_EXTS || ext in VIDEO_EXTS) return ext
-        val match = Regex("\\.([A-Za-z0-9]{2,5})(?:$|[?#])").find(url)
+        val match = EXT_IN_URL.find(url)
         ext = match?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty()
         if (ext == "jpeg") ext = "jpg"
         return if (ext in IMAGE_EXTS || ext in VIDEO_EXTS) ext else fallback
@@ -99,7 +106,7 @@ object TextUtils {
             else -> {
                 val text = value.toString().trim()
                 if (text.isEmpty()) emptyList()
-                else text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                else text.split(WHITESPACE).filter { it.isNotEmpty() }
             }
         }
     }
@@ -110,7 +117,7 @@ object TextUtils {
         if (text.contains(',') && !text.contains(' ')) {
             return text.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         }
-        return text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return text.split(WHITESPACE).filter { it.isNotEmpty() }
     }
 
     fun toInt(value: Any?, def: Int = 0): Int {
@@ -173,21 +180,21 @@ object TextUtils {
     fun stripHtml(text: String): String {
         if (text.isBlank()) return ""
         return text
-            .replace(Regex("(?i)<br\\s*/?>"), "\n")
-            .replace(Regex("<[^>]+>"), "")
+            .replace(HTML_BR, "\n")
+            .replace(HTML_TAG, "")
             .replace("&nbsp;", " ")
             .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
-            .replace(Regex("\n{3,}"), "\n\n")
+            .replace(MULTI_NEWLINE, "\n\n")
             .trim()
     }
 
     fun parseJmId(value: String): String? {
         val text = value.trim()
-        Regex("^(?i)(?:JM)?(\\d{3,9})$").matchEntire(text)?.let { return it.groupValues[1] }
-        Regex("/(?:album|photo)/(\\d+)").find(text)?.let { return it.groupValues[1] }
+        JM_ID.matchEntire(text)?.let { return it.groupValues[1] }
+        JM_URL_ID.find(text)?.let { return it.groupValues[1] }
         return null
     }
 }

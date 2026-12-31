@@ -110,27 +110,30 @@ object UpdateChecker {
             val l = localParts.getOrElse(i) { 0 }
             if (r != l) return r > l
         }
-        val codeInTag = Regex("(?:^|[-_])(\\d{2,})(?:$|[-_])").find(remoteVersion)
-            ?.groupValues?.get(1)?.toIntOrNull()
-        return codeInTag != null && codeInTag > BuildConfig.VERSION_CODE
+        return false
     }
+
+    /** Whether a check result counts towards the 24h throttle. Failed checks must retry. */
+    fun shouldStamp(result: Result): Boolean = result !is Result.Failed
 
     /** Called once on app start; throttled to one network check per 24 hours. */
     suspend fun autoCheck(context: Context) {
         val settings = (context.applicationContext as JmApp).container.settings
         val now = System.currentTimeMillis()
         if (now - settings.lastUpdateCheckAt < AUTO_CHECK_INTERVAL_MS) return
-        settings.lastUpdateCheckAt = now
         val result = check((context.applicationContext as JmApp).container.http)
+        // Only a completed check (up to date or an available release) counts as
+        // "checked"; a network failure must not silence retries for 24 hours.
+        if (shouldStamp(result)) settings.lastUpdateCheckAt = now
         showResultIfAvailable(context, result, manual = false)
     }
 
     /** Called explicitly from the About page or JM sidebar; always checks and shows feedback. */
     suspend fun manualCheck(context: Context) {
         val settings = (context.applicationContext as JmApp).container.settings
-        settings.lastUpdateCheckAt = System.currentTimeMillis()
         toast(context, context.getString(R.string.update_checking))
         val result = check((context.applicationContext as JmApp).container.http)
+        if (shouldStamp(result)) settings.lastUpdateCheckAt = System.currentTimeMillis()
         showResultIfAvailable(context, result, manual = true)
     }
 

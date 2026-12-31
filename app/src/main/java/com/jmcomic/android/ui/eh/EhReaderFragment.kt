@@ -19,6 +19,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.jmcomic.android.R
+import com.jmcomic.android.data.HistoryWriteGate
+import com.jmcomic.android.data.LocalStoreIo
 import com.jmcomic.android.data.model.MediaItem
 import com.jmcomic.android.data.model.Post
 import com.jmcomic.android.databinding.FragmentEhReaderBinding
@@ -52,6 +54,7 @@ class EhReaderFragment : Fragment() {
     private var sliderShown = false
     private var pendingInitialIndex = -1
     private val handler = Handler(Looper.getMainLooper())
+    private val historyGate = HistoryWriteGate()
     private val autoRunnable = object : Runnable {
         override fun run() {
             if (!autoRunning || _binding == null) return
@@ -89,8 +92,10 @@ class EhReaderFragment : Fragment() {
             }
             currentIndex = position.coerceIn(0, (items.size - 1).coerceAtLeast(0))
             updateIndicators()
-            post?.takeIf { it.site == "eh" }?.let {
-                container.ehLocal.saveHistory(it, currentIndex, items.size)
+            val page = currentIndex
+            val total = items.size
+            post?.takeIf { it.site == "eh" }?.let { target ->
+                saveHistory(target, page, total)
             }
         }
     }
@@ -117,8 +122,10 @@ class EhReaderFragment : Fragment() {
         binding.seekBarPanelWrap.applyBottomInset()
         currentIndex = albumViewModel.state.value.currentIndex.coerceIn(0, items.lastIndex)
         pendingInitialIndex = currentIndex
-        post.takeIf { it.site == "eh" }?.let {
-            container.ehLocal.saveHistory(it, currentIndex, items.size)
+        val page = currentIndex
+        val total = items.size
+        post.takeIf { it.site == "eh" }?.let { target ->
+            saveHistory(target, page, total, force = true)
         }
         pagerAdapter = ViewerPagerAdapter(
             siteId = post.site,
@@ -157,8 +164,10 @@ class EhReaderFragment : Fragment() {
                         pagerAdapter.updateItems(items)
                         binding.seekBar.max = (items.size - 1).coerceAtLeast(0)
                         updateIndicators()
-                        post.takeIf { it.site == "eh" }?.let {
-                            container.ehLocal.saveHistory(it, currentIndex, items.size)
+                        val page = currentIndex
+                        val total = items.size
+                        post.takeIf { it.site == "eh" }?.let { target ->
+                            saveHistory(target, page, total, force = true)
                         }
                     }
                 }
@@ -180,6 +189,12 @@ class EhReaderFragment : Fragment() {
         autoRunning = false
         if (_binding != null) binding.autoTransfer.setImageResource(R.drawable.ic_eh_play)
         if (this::pagerAdapter.isInitialized) pagerAdapter.pauseAll()
+        if (_binding != null && items.isNotEmpty()) {
+            val page = binding.pager.currentItem.coerceIn(0, items.lastIndex)
+            post?.takeIf { it.site == "eh" }?.let { target ->
+                saveHistory(target, page, items.size, force = true)
+            }
+        }
         val activity = requireActivity() as MainActivity
         activity.setViewerActive(false)
         activity.exitImmersive()
@@ -194,6 +209,12 @@ class EhReaderFragment : Fragment() {
         binding.pager.adapter = null
         _binding = null
         super.onDestroyView()
+    }
+
+    private fun saveHistory(post: Post, page: Int, total: Int, force: Boolean = false) {
+        if (post.site != "eh") return
+        if (!historyGate.shouldWrite("${post.id}:$page", force = force)) return
+        LocalStoreIo.run { container.ehLocal.saveHistory(post, page, total) }
     }
 
     private fun applySettings() {
@@ -275,9 +296,14 @@ class EhReaderFragment : Fragment() {
     }
 
     private fun batteryText(): String {
-        val manager = requireContext().getSystemService(android.os.BatteryManager::class.java)
+        // BatteryManager is a process-wide service; resolve it once per fragment.
+        val manager = batteryManager
         val level = manager?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
         return if (level in 0..100) "$level%" else ""
+    }
+
+    private val batteryManager by lazy(LazyThreadSafetyMode.NONE) {
+        runCatching { requireContext().getSystemService(android.os.BatteryManager::class.java) }.getOrNull()
     }
 
     private fun handleTap(x: Float, y: Float) {
@@ -347,7 +373,7 @@ class EhReaderFragment : Fragment() {
                     0 -> pagerAdapter.retry(currentIndex)
                     1 -> {
                         val p = post ?: return@setItems
-                        container.enqueueAlbum(p, listOf(item))
+                        container.downloads.enqueue(container.enqueueAlbum(p, listOf(item)))
                         Toast.makeText(requireContext(), "已加入下载队列", Toast.LENGTH_SHORT).show()
                     }
                     2 -> if (item.pageUrl.isNotBlank()) {

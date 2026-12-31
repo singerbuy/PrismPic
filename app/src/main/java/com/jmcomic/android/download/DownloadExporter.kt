@@ -10,6 +10,7 @@ import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,12 +52,15 @@ object DownloadExporter {
         ZipOutputStream(FileOutputStream(output)).use { zip ->
             var index = 1
             jobs.forEach { job ->
-                val bytes = readBytes(context, job) ?: return@forEach
-                val safeDir = job.relativeDir.trim('/').ifBlank { "jm" }
-                val name = "$safeDir/${job.fileName.ifBlank { "image_$index.jpg" }}"
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(bytes)
-                zip.closeEntry()
+                // Stream entry by entry: never materialise a whole page in memory.
+                val stream = openStream(context, job) ?: return@forEach
+                stream.use { input ->
+                    val safeDir = job.relativeDir.trim('/').ifBlank { "jm" }
+                    val name = "$safeDir/${job.fileName.ifBlank { "image_$index.jpg" }}"
+                    zip.putNextEntry(ZipEntry(name))
+                    input.copyTo(zip)
+                    zip.closeEntry()
+                }
                 index++
             }
         }
@@ -67,24 +71,34 @@ object DownloadExporter {
         try {
             var pageNumber = 1
             jobs.forEach { job ->
-                val bytes = readBytes(context, job) ?: return@forEach
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@forEach
-                val pageWidth = 595
-                val pageHeight = (pageWidth * bitmap.height / bitmap.width).coerceAtLeast(1)
-                val page = document.startPage(
-                    PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create(),
-                )
-                val canvas: Canvas = page.canvas
-                canvas.drawColor(Color.WHITE)
-                canvas.drawBitmap(
-                    bitmap,
-                    null,
-                    android.graphics.RectF(0f, 0f, pageWidth.toFloat(), pageHeight.toFloat()),
-                    Paint(Paint.FILTER_BITMAP_FLAG),
-                )
-                document.finishPage(page)
-                bitmap.recycle()
-                pageNumber++
+                // Sample oversized pages down to ~150dpi at A4 width; decoding
+                // full-resolution originals into a PDF page can OOM on large albums.
+                val bound = bounds(context, job) ?: return@forEach
+                val options = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSizeFor(bound.first, PDF_TARGET_WIDTH)
+                }
+                val bitmap = openStream(context, job)?.use { stream ->
+                    runCatching { BitmapFactory.decodeStream(stream, null, options) }.getOrNull()
+                } ?: return@forEach
+                try {
+                    val pageWidth = 595
+                    val pageHeight = (pageWidth * bitmap.height / bitmap.width).coerceAtLeast(1)
+                    val page = document.startPage(
+                        PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create(),
+                    )
+                    val canvas: Canvas = page.canvas
+                    canvas.drawColor(Color.WHITE)
+                    canvas.drawBitmap(
+                        bitmap,
+                        null,
+                        android.graphics.RectF(0f, 0f, pageWidth.toFloat(), pageHeight.toFloat()),
+                        Paint(Paint.FILTER_BITMAP_FLAG),
+                    )
+                    document.finishPage(page)
+                    pageNumber++
+                } finally {
+                    bitmap.recycle()
+                }
             }
             FileOutputStream(output).use { document.writeTo(it) }
         } finally {
@@ -92,58 +106,96 @@ object DownloadExporter {
         }
     }
 
+    /**
+     * Streams pages instead of decoding all of them up front:
+     * pass 1 reads bounds only, pass 2 decodes one page at a time, draws it and
+     * recycles it immediately. Peak memory is the result bitmap plus one page.
+     */
     private fun writeLongImage(context: Context, jobs: List<DownloadJob>, output: File) {
-        val bitmaps = jobs.mapNotNull { job ->
-            readBytes(context, job)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        val valid = jobs.mapIndexedNotNull { index, job ->
+            bounds(context, job)?.let { bound -> Triple(index, bound.first, bound.second) }
         }
-        if (bitmaps.isEmpty()) error("没有可合并的图片")
-        val width = bitmaps.maxOf { it.width }
-        val maxHeight = 16000
-        val scaled = bitmaps.map { bitmap ->
-            if (bitmap.width > width) {
-                val h = bitmap.height * width / bitmap.width
-                Bitmap.createScaledBitmap(bitmap, width, h, true)
-            } else {
-                bitmap
+        val plan = LongImageLayout.plan(
+            valid.map { it.second },
+            valid.map { it.third },
+        ) ?: error("没有可合并的图片")
+        val result = Bitmap.createBitmap(plan.targetWidth, plan.targetHeight, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(result)
+            canvas.drawColor(Color.WHITE)
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+            var y = 0
+            valid.forEachIndexed { planIndex, entry ->
+                val job = jobs[entry.first]
+                if (y >= plan.targetHeight) return@forEachIndexed
+                val pageHeight = plan.pageHeights[planIndex].coerceAtMost(plan.targetHeight - y)
+                if (pageHeight <= 0) return@forEachIndexed
+                val options = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSizeFor(entry.second, plan.targetWidth)
+                }
+                val bitmap = openStream(context, job)?.use { stream ->
+                    runCatching { BitmapFactory.decodeStream(stream, null, options) }.getOrNull()
+                } ?: return@forEachIndexed
+                try {
+                    canvas.drawBitmap(
+                        bitmap,
+                        null,
+                        android.graphics.RectF(
+                            0f,
+                            y.toFloat(),
+                            plan.targetWidth.toFloat(),
+                            (y + pageHeight).toFloat(),
+                        ),
+                        paint,
+                    )
+                } finally {
+                    bitmap.recycle()
+                }
+                y += pageHeight
             }
+            FileOutputStream(output).use { out ->
+                result.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            }
+        } finally {
+            result.recycle()
         }
-        var totalHeight = scaled.sumOf { it.height }
-        if (totalHeight <= 0) error("图片尺寸无效")
-        // Keep long-image export bounded to avoid OOM on very long chapters.
-        val ratio = if (totalHeight > maxHeight) maxHeight.toFloat() / totalHeight else 1f
-        totalHeight = (totalHeight * ratio).toInt().coerceAtLeast(1)
-        val targetWidth = (width * ratio).toInt().coerceAtLeast(1)
-        val result = Bitmap.createBitmap(targetWidth, totalHeight, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(result)
-        canvas.drawColor(Color.WHITE)
-        var y = 0
-        scaled.forEach { bitmap ->
-            val h = if (ratio < 1f) (bitmap.height * ratio).toInt() else bitmap.height
-            val w = if (ratio < 1f) (bitmap.width * ratio).toInt() else bitmap.width
-            canvas.drawBitmap(
-                bitmap,
-                null,
-                android.graphics.RectF(0f, y.toFloat(), w.toFloat(), (y + h).toFloat()),
-                Paint(Paint.FILTER_BITMAP_FLAG),
-            )
-            y += h
-        }
-        FileOutputStream(output).use { out ->
-            result.compress(Bitmap.CompressFormat.JPEG, 92, out)
-        }
-        result.recycle()
     }
 
-    private fun readBytes(context: Context, job: DownloadJob): ByteArray? {
+    /** Largest power-of-two sample that keeps the decoded width >= [targetWidth]. */
+    private fun sampleSizeFor(width: Int, targetWidth: Int): Int {
+        if (width <= 0 || targetWidth <= 0) return 1
+        var sample = 1
+        while (width / (sample * 2) >= targetWidth) sample *= 2
+        return sample
+    }
+
+    private fun bounds(context: Context, job: DownloadJob): Pair<Int, Int>? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        openStream(context, job)?.use { stream ->
+            runCatching { BitmapFactory.decodeStream(stream, null, options) }
+        }
+        if (options.outWidth <= 0 || options.outHeight <= 0) return null
+        return options.outWidth to options.outHeight
+    }
+
+    private fun openStream(context: Context, job: DownloadJob): InputStream? {
         if (job.savedUri.startsWith("content:")) {
             return runCatching {
-                context.contentResolver.openInputStream(Uri.parse(job.savedUri))?.use { it.readBytes() }
+                context.contentResolver.openInputStream(Uri.parse(job.savedUri))
             }.getOrNull()
         }
         if (job.savedPath.isNotBlank()) {
             val file = File(job.savedPath)
-            if (file.exists()) return runCatching { file.readBytes() }.getOrNull()
+            if (file.exists()) return runCatching { file.inputStream() }.getOrNull()
         }
         return null
     }
+
+    private fun readBytes(context: Context, job: DownloadJob): ByteArray? =
+        openStream(context, job)?.use { stream ->
+            runCatching { stream.readBytes() }.getOrNull()
+        }
+
+    /** ~150dpi at A4 width (595pt ≈ 8.26in). */
+    private const val PDF_TARGET_WIDTH = 1240
 }

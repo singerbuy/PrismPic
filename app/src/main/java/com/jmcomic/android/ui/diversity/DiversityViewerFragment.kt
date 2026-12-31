@@ -340,7 +340,10 @@ class DiversityViewerFragment : Fragment() {
         if (!loading.add(shot.key)) return
         ref.caption.text = "${ref.captionText} · ${getString(R.string.diversity_viewer_loading)}"
         ref.image.setOnClickListener(null)
-        lifecycleScope.launch {
+        // viewLifecycleOwner: a page teardown must cancel the load instead of
+        // letting the fragment scope store a fresh bitmap into `bitmaps` after
+        // the view is gone.
+        viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
                     container.images.loadOriginalImage(DiversityConst.SITE_ID, shot.media(false))
@@ -460,6 +463,10 @@ class DiversityViewerFragment : Fragment() {
         if (!controlsVisible) (activity as? MainActivity)?.exitImmersive()
         frames.clear()
         loading.clear()
+        // Bitmaps are shared with ImageEngine's LRU cache, so they must not be
+        // recycled here; dropping the map reference lets them be collected as
+        // soon as the cache evicts them.
+        bitmaps.clear()
         _binding = null
         super.onDestroyView()
     }

@@ -61,7 +61,14 @@ class WaterfallAdapter(
             }
 
             val context = binding.root.context
-            val target = (context.resources.displayMetrics.widthPixels / 2).coerceAtLeast(640)
+            val spans = (binding.root.parent as? androidx.recyclerview.widget.RecyclerView)
+                ?.layoutManager
+                ?.let { (it as? androidx.recyclerview.widget.StaggeredGridLayoutManager)?.spanCount }
+                ?: 2
+            val target = WaterfallDecode.targetPxFor(
+                context.resources.displayMetrics.widthPixels,
+                spans,
+            )
             val item = MediaItem(
                 id = post.key,
                 url = post.coverUrl,

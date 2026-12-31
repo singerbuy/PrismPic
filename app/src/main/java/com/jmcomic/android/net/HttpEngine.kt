@@ -71,7 +71,13 @@ class HttpEngine(
         .dns(IPv4FirstDns)
         .build()
 
-    private val clients = ConcurrentHashMap<String, OkHttpClient>()
+    // Access-ordered LRU: evicting only the eldest client keeps the others'
+    // connections warm, unlike clearing the whole map when the cap is hit.
+    private val clients = object : LinkedHashMap<String, OkHttpClient>(16, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, OkHttpClient>,
+        ): Boolean = size > MAX_CLIENT_CACHE
+    }
     private val gates = ConcurrentHashMap<String, RateGate>()
 
     // -- public API ------------------------------------------------------
@@ -256,7 +262,7 @@ class HttpEngine(
                     if (!append && destination.exists()) destination.delete()
                     destination.parentFile?.mkdirs()
                     val body = resp.body ?: throw NetworkException("响应为空")
-                    val total = existing + body.contentLength()
+                    val total = DownloadProgress.totalBytes(existing, append, body.contentLength())
                     var written = if (append) existing else 0L
                     body.byteStream().use { input ->
                         FileOutputStream(destination, append).use { output ->
@@ -268,6 +274,9 @@ class HttpEngine(
                                 if (read < 0) break
                                 output.write(buffer, 0, read)
                                 written += read
+                                if (DownloadLimits.exceedsLimit(written)) {
+                                    throw NetworkException("文件过大，已取消下载", noRetry = true)
+                                }
                                 val now = SystemClock.elapsedRealtime()
                                 if (now - lastReport > 180) {
                                     lastReport = now
@@ -283,6 +292,10 @@ class HttpEngine(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
+                if (error is NetworkException && error.noRetry) {
+                    runCatching { destination.delete() }
+                    throw error
+                }
                 lastError = error
                 proxy.report(url, proxyValue != null, false)
                 Logx.w("Http", "download failed via ${if (proxyValue != null) "proxy" else "direct"}: ${error.message}")
@@ -346,7 +359,8 @@ class HttpEngine(
                     val response = client.newCall(request).await()
                     val result = response.use { resp ->
                         val bytes = withContext(Dispatchers.IO) {
-                            runCatching { resp.body?.bytes() }.getOrNull() ?: ByteArray(0)
+                            val stream = resp.body?.byteStream() ?: return@withContext ByteArray(0)
+                            stream.use { BoundedStreams.readLimited(it, MAX_BODY.toInt()) }
                         }
                         HttpResult(
                             status = resp.code,
@@ -428,28 +442,33 @@ class HttpEngine(
     // -- helpers ---------------------------------------------------------
     private fun clientFor(proxyValue: Proxy?, timeoutSec: Long): OkHttpClient {
         val key = "${proxyValue?.address()}|${proxyValue?.type()}|${timeoutSec}s"
-        return clients.getOrPut(key) {
-            val builder = baseClient.newBuilder()
-                .callTimeout(timeoutSec, TimeUnit.SECONDS)
-                .connectTimeout(minOf(timeoutSec, 15), TimeUnit.SECONDS)
-                .readTimeout(maxOf(10L, timeoutSec), TimeUnit.SECONDS)
-            if (proxyValue != null) {
-                builder.proxy(proxyValue)
-                proxy.credentials()?.let { (user, pass) ->
-                    builder.proxyAuthenticator { _, response ->
-                        if (response.code == 407) {
-                            val credential = Credentials.basic(user, pass)
-                            response.request.newBuilder().header("Proxy-Authorization", credential).build()
-                        } else {
-                            null
-                        }
+        synchronized(clients) { clients[key] }?.let { return it }
+        // Per-route clients share baseClient's connection pool and dispatcher;
+        // the access-ordered LRU cap keeps proxy/timeout churn bounded without
+        // dropping every in-flight client at once.
+        val builder = baseClient.newBuilder()
+            .callTimeout(timeoutSec, TimeUnit.SECONDS)
+            .connectTimeout(minOf(timeoutSec, 15), TimeUnit.SECONDS)
+            .readTimeout(maxOf(10L, timeoutSec), TimeUnit.SECONDS)
+        if (proxyValue != null) {
+            builder.proxy(proxyValue)
+            proxy.credentials()?.let { (user, pass) ->
+                builder.proxyAuthenticator { _, response ->
+                    if (response.code == 407) {
+                        val credential = Credentials.basic(user, pass)
+                        response.request.newBuilder().header("Proxy-Authorization", credential).build()
+                    } else {
+                        null
                     }
                 }
-            } else {
-                // Explicitly bypass OkHttp's default ProxySelector for "direct".
-                builder.proxy(Proxy.NO_PROXY)
             }
-            builder.build()
+        } else {
+            // Explicitly bypass OkHttp's default ProxySelector for "direct".
+            builder.proxy(Proxy.NO_PROXY)
+        }
+        val built = builder.build()
+        synchronized(clients) {
+            return clients.getOrPut(key) { built }
         }
     }
 
@@ -554,6 +573,7 @@ class HttpEngine(
         const val ACCEPT_IMAGE = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
 
         private const val MAX_BODY = 64L * 1024 * 1024
+        private const val MAX_CLIENT_CACHE = 24
         private val CHALLENGE_STATUS = setOf(403, 503, 521, 522, 523, 524)
         private val CHALLENGE_MARKERS = listOf(
             "just a moment",

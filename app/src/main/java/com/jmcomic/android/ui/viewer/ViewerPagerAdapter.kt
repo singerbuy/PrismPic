@@ -71,28 +71,39 @@ class ViewerPagerAdapter(
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
-        holder.container.removeAllViews()
         val item = items[position]
-        val page: ViewerPage = if (item.isVideo) {
-            VideoPageView(holder.container.context, videoHost).also {
-                it.onLongPress = onLongPress
-            }
+        // Reuse the page view already owned by this holder when the media kind
+        // matches; only rebuild the view when switching image <-> video.
+        val existing = holder.page
+        val page: ViewerPage = if (existing != null && existing.isVideo == item.isVideo) {
+            existing
         } else {
-            ImagePageView(holder.container.context, images).also {
-                it.onTap = onTap
-                it.onTapAt = onTapAt
-                it.onLongPress = onLongPress
-                it.setDisplayMode(scaleMode, startPosition)
+            holder.container.removeAllViews()
+            val created: ViewerPage = if (item.isVideo) {
+                VideoPageView(holder.container.context, videoHost).also {
+                    it.onLongPress = onLongPress
+                }
+            } else {
+                ImagePageView(holder.container.context, images).also {
+                    it.onTap = onTap
+                    it.onTapAt = onTapAt
+                    it.onLongPress = onLongPress
+                    it.setDisplayMode(scaleMode, startPosition)
+                }
             }
+            holder.container.addView(
+                created.view,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            created
+        }
+        if (holder.index != RecyclerView.NO_POSITION && holder.index != position) {
+            pages.remove(holder.index)
         }
         page.bind(siteId, item)
-        holder.container.addView(
-            page.view,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
-        )
         holder.page = page
         holder.index = position
         pages[position] = page

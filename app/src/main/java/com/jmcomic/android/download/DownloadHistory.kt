@@ -84,12 +84,8 @@ class DownloadHistory(context: Context) {
                         }
                     )
                 }
-                val tmp = File(file.parentFile, file.name + ".tmp")
-                tmp.writeText(array.toString(), Charsets.UTF_8)
-                if (!tmp.renameTo(file)) {
-                    file.writeText(array.toString(), Charsets.UTF_8)
-                    tmp.delete()
-                }
+                // Atomic replace: a crash mid-write must not truncate the history file.
+                com.jmcomic.android.core.AtomicFiles.writeText(file, array.toString())
             }.onFailure { Logx.w("History", "save failed", it) }
         }
     }

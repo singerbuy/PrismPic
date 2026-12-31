@@ -1,5 +1,7 @@
 package com.jmcomic.android.site.adapters
 
+import com.jmcomic.android.core.sharedRegex
+
 import com.jmcomic.android.core.Settings
 import com.jmcomic.android.core.TextUtils
 import com.jmcomic.android.data.model.AlbumContent
@@ -140,7 +142,7 @@ class SixteenKAdapter(
         val link = card.selectFirst(config.linkSelector) ?: return null
         val image = card.selectFirst("img") ?: return null
         val href = link.attr("href")
-        val postId = Regex("(\\d+)/?$").find(href)?.groupValues?.get(1) ?: return null
+        val postId = sharedRegex("(\\d+)/?$").find(href)?.groupValues?.get(1) ?: return null
         val direct = image.attr("data-src").ifBlank { image.attr("src") }
         if (direct.isBlank() && !config.keepEmptyCards) return null
         // A few cards (usually a deleted/video-only post) have an empty lazy

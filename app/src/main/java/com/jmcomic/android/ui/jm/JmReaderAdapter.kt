@@ -13,18 +13,39 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * Vertical long-strip reader adapter: pages are stacked with zero spacing and
  * each page keeps the original bitmap (no sampling / compression).
+ *
+ * Page loads share one adapter-level scope that is cancelled when the adapter
+ * leaves its RecyclerView, so recycled holders never leave orphaned
+ * SupervisorJobs behind.
  */
 class JmReaderAdapter(
     private val images: ImageEngine,
     private val siteId: String,
     private val onTap: () -> Unit,
 ) : ListAdapter<MediaItem, JmReaderAdapter.Holder>(DIFF) {
+
+    private var scope = newScope()
+
+    private fun newScope(): CoroutineScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        if (!scope.isActive) scope = newScope()
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        scope.cancel()
+        super.onDetachedFromRecyclerView(recyclerView)
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val binding = ItemJmReaderPageBinding.inflate(
@@ -46,7 +67,6 @@ class JmReaderAdapter(
 
     inner class Holder(private val binding: ItemJmReaderPageBinding) : RecyclerView.ViewHolder(binding.root) {
         private var job: Job? = null
-        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private var boundUrl: String = ""
 
         fun bind(item: MediaItem) {
@@ -76,6 +96,8 @@ class JmReaderAdapter(
         fun release() {
             job?.cancel()
             job = null
+            boundUrl = ""
+            binding.root.setOnClickListener(null)
             binding.page.setImageDrawable(null)
         }
     }

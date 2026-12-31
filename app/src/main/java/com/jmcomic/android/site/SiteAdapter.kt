@@ -13,6 +13,8 @@ import com.jmcomic.android.net.HttpEngine
 import org.json.JSONArray
 import org.json.JSONObject
 
+private val WHITESPACE = Regex("\\s+")
+
 /** Uniform site protocol (desktop `SiteAdapter`). All calls happen on IO threads. */
 interface SiteAdapter {
     val id: String
@@ -49,7 +51,7 @@ interface SiteAdapter {
     suspend fun resolveVideo(item: MediaItem): String = item.url
 
     fun normalizeTags(text: String): String =
-        text.trim().replace(Regex("\\s+"), " ")
+        text.trim().replace(WHITESPACE, " ")
 
     fun safeMode(): Boolean
 

@@ -29,40 +29,48 @@ data class JmFavoriteEntry(
 /**
  * Local-only JM shelf. Kept completely separate from the JM account favourites:
  * these files live in the app's private storage and never touch the account API.
+ *
+ * Entries are cached in memory after the first read so progress updates do not
+ * re-parse the JSON file on every write, and writes go through
+ * [HistoryJsonFiles.writeAtomically] so a crash cannot truncate the shelf.
  */
 class JmLocalStore(context: Context) {
 
     private val historyFile = File(context.filesDir, "gallery/jm_history.json")
     private val favoriteFile = File(context.filesDir, "gallery/jm_favorites.json")
     private val lock = Any()
+    private var historyCache: MutableList<JmHistoryEntry>? = null
+    private var favoriteCache: MutableList<JmFavoriteEntry>? = null
 
     fun histories(): List<JmHistoryEntry> = synchronized(lock) {
-        readArray(historyFile).mapNotNull { parseHistory(it) }
-            .sortedByDescending { it.updatedAt }
+        historyEntries().sortedByDescending { it.updatedAt }
     }
 
     fun favorites(): List<JmFavoriteEntry> = synchronized(lock) {
-        readArray(favoriteFile).mapNotNull { parseFavorite(it) }
-            .sortedByDescending { it.addedAt }
+        favoriteEntries().sortedByDescending { it.addedAt }
     }
 
     /** Record metadata without overwriting an existing reading position. */
     fun recordAlbumMetadata(albumId: String, title: String, author: String, coverUrl: String) {
         if (albumId.isBlank()) return
         synchronized(lock) {
-            val list = readArray(historyFile).mapNotNull { parseHistory(it) }.toMutableList()
+            val list = historyEntries()
             val index = list.indexOfFirst { it.albumId == albumId }
-            val next = if (index >= 0) {
-                list[index].copy(
-                    title = title.ifBlank { list[index].title },
-                    author = author.ifBlank { list[index].author },
-                    coverUrl = coverUrl.ifBlank { list[index].coverUrl },
+            if (index >= 0) {
+                val current = list[index]
+                val next = current.copy(
+                    title = title.ifBlank { current.title },
+                    author = author.ifBlank { current.author },
+                    coverUrl = coverUrl.ifBlank { current.coverUrl },
                 )
+                if (next != current) {
+                    list[index] = next
+                    persistHistory(list)
+                }
             } else {
-                JmHistoryEntry(albumId = albumId, title = title, author = author, coverUrl = coverUrl)
+                list.add(JmHistoryEntry(albumId = albumId, title = title, author = author, coverUrl = coverUrl))
+                persistHistory(list)
             }
-            if (index >= 0) list[index] = next else list.add(next)
-            writeArray(historyFile, list.sortedByDescending { it.updatedAt }.take(MAX_HISTORY))
         }
     }
 
@@ -78,7 +86,7 @@ class JmLocalStore(context: Context) {
     ) {
         if (albumId.isBlank() || chapterId.isBlank()) return
         synchronized(lock) {
-            val list = readArray(historyFile).mapNotNull { parseHistory(it) }.toMutableList()
+            val list = historyEntries()
             val existing = list.firstOrNull { it.albumId == albumId }
             val entry = JmHistoryEntry(
                 albumId = albumId,
@@ -93,54 +101,62 @@ class JmLocalStore(context: Context) {
             )
             list.removeAll { it.albumId == albumId }
             list.add(entry)
-            writeArray(historyFile, list.sortedByDescending { it.updatedAt }.take(MAX_HISTORY))
+            persistHistory(list)
         }
     }
 
     fun removeHistory(albumId: String) {
         synchronized(lock) {
-            val list = readArray(historyFile).mapNotNull { parseHistory(it) }
-                .filterNot { it.albumId == albumId }
-            writeArray(historyFile, list)
+            val list = historyEntries()
+            if (list.removeAll { it.albumId == albumId }) persistHistory(list)
         }
     }
 
     fun clearHistory() {
-        synchronized(lock) { writeArray(historyFile, emptyList()) }
+        synchronized(lock) {
+            historyCache = mutableListOf()
+            writeArray(historyFile, emptyList())
+        }
     }
 
     /** Merge account watch-list albums without discarding local chapter/page progress. */
     fun mergeAccountHistory(entries: List<JmHistoryEntry>) {
         if (entries.isEmpty()) return
         synchronized(lock) {
-            val list = readArray(historyFile).mapNotNull { parseHistory(it) }.toMutableList()
+            val list = historyEntries()
+            var changed = false
             entries.forEach { remote ->
                 if (remote.albumId.isBlank()) return@forEach
                 val index = list.indexOfFirst { it.albumId == remote.albumId }
                 if (index >= 0) {
                     val local = list[index]
-                    list[index] = local.copy(
+                    val next = local.copy(
                         title = remote.title.ifBlank { local.title },
                         author = remote.author.ifBlank { local.author },
                         coverUrl = remote.coverUrl.ifBlank { local.coverUrl },
                     )
+                    if (next != local) {
+                        list[index] = next
+                        changed = true
+                    }
                 } else {
                     list.add(remote)
+                    changed = true
                 }
             }
-            writeArray(historyFile, list.sortedByDescending { it.updatedAt }.take(MAX_HISTORY))
+            if (changed) persistHistory(list)
         }
     }
 
     fun isFavorite(albumId: String): Boolean = synchronized(lock) {
-        readArray(favoriteFile).mapNotNull { parseFavorite(it) }.any { it.albumId == albumId }
+        favoriteEntries().any { it.albumId == albumId }
     }
 
     /** @return true when the album is now in the local favourites. */
     fun toggleFavorite(entry: JmFavoriteEntry): Boolean {
         if (entry.albumId.isBlank()) return false
         return synchronized(lock) {
-            val list = readArray(favoriteFile).mapNotNull { parseFavorite(it) }.toMutableList()
+            val list = favoriteEntries()
             val existing = list.indexOfFirst { it.albumId == entry.albumId }
             val added = if (existing >= 0) {
                 list.removeAt(existing)
@@ -149,21 +165,49 @@ class JmLocalStore(context: Context) {
                 list.add(entry.copy(addedAt = System.currentTimeMillis()))
                 true
             }
-            writeArray(favoriteFile, list.sortedByDescending { it.addedAt })
+            persistFavorites(list)
             added
         }
     }
 
     fun removeFavorite(albumId: String) {
         synchronized(lock) {
-            val list = readArray(favoriteFile).mapNotNull { parseFavorite(it) }
-                .filterNot { it.albumId == albumId }
-            writeArray(favoriteFile, list)
+            val list = favoriteEntries()
+            if (list.removeAll { it.albumId == albumId }) persistFavorites(list)
         }
     }
 
     fun clearFavorites() {
-        synchronized(lock) { writeArray(favoriteFile, emptyList()) }
+        synchronized(lock) {
+            favoriteCache = mutableListOf()
+            writeArray(favoriteFile, emptyList())
+        }
+    }
+
+    private fun historyEntries(): MutableList<JmHistoryEntry> {
+        historyCache?.let { return it }
+        val loaded = readArray(historyFile).mapNotNull { parseHistory(it) }.toMutableList()
+        historyCache = loaded
+        return loaded
+    }
+
+    private fun favoriteEntries(): MutableList<JmFavoriteEntry> {
+        favoriteCache?.let { return it }
+        val loaded = readArray(favoriteFile).mapNotNull { parseFavorite(it) }.toMutableList()
+        favoriteCache = loaded
+        return loaded
+    }
+
+    private fun persistHistory(list: List<JmHistoryEntry>) {
+        val trimmed = list.sortedByDescending { it.updatedAt }.take(MAX_HISTORY).toMutableList()
+        historyCache = trimmed
+        writeArray(historyFile, trimmed)
+    }
+
+    private fun persistFavorites(list: List<JmFavoriteEntry>) {
+        val sorted = list.sortedByDescending { it.addedAt }.toMutableList()
+        favoriteCache = sorted
+        writeArray(favoriteFile, sorted)
     }
 
     private fun readArray(file: File): List<JSONObject> {
@@ -177,7 +221,6 @@ class JmLocalStore(context: Context) {
 
     private fun writeArray(file: File, entries: List<Any>) {
         runCatching {
-            file.parentFile?.mkdirs()
             val array = JSONArray()
             entries.forEach { entry ->
                 array.put(
@@ -188,12 +231,7 @@ class JmLocalStore(context: Context) {
                     },
                 )
             }
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(array.toString(), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(array.toString(), Charsets.UTF_8)
-                tmp.delete()
-            }
+            HistoryJsonFiles.writeAtomically(file, array.toString())
         }.onFailure { Logx.w("JmLibrary", "write ${file.name} failed: ${it.message}") }
     }
 

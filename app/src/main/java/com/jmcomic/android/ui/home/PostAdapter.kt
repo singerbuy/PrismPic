@@ -32,7 +32,7 @@ class PostAdapter(
 ) : ListAdapter<Post, PostAdapter.Holder>(DIFF) {
 
     private val tagScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val tagCache = ConcurrentHashMap<String, List<String>>()
+    private val tagCache = TagCache()
     private val tagLoading = ConcurrentHashMap.newKeySet<String>()
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
@@ -46,11 +46,19 @@ class PostAdapter(
 
     inner class Holder(private val binding: ItemPostBinding) : RecyclerView.ViewHolder(binding.root) {
         private var boundKey: String = ""
+        private var boundPost: Post? = null
+
+        init {
+            // Listeners are installed once per holder instead of on every bind.
+            binding.card.setOnClickListener { boundPost?.let { onClick(it) } }
+            binding.btnDownload.setOnClickListener { boundPost?.let { onDownload(it) } }
+        }
 
         fun bind(post: Post) {
             boundKey = post.key
+            boundPost = post
             binding.title.text = post.displayTitle
-            if (binding.cover.drawable != null) binding.cover.setImageDrawable(null)
+            binding.cover.setImageDrawable(null)
 
             val siteName = siteNames[post.site] ?: post.site
             val meta = buildList {
@@ -61,26 +69,24 @@ class PostAdapter(
             }.joinToString(" · ")
             binding.meta.text = meta
 
-            val cachedTags = tagCache[post.key] ?: post.tags
+            val cachedTags = tagCache.get(post.key) ?: post.tags
             val showTags = showMeta() && cachedTags.isNotEmpty()
             binding.tags.visibility = if (showTags) android.view.View.VISIBLE else android.view.View.GONE
             if (showTags) {
                 binding.tags.text = cachedTags.take(6)
                     .joinToString(" ") { com.jmcomic.android.core.GlobalTagTranslator.translate(it) }
             }
-            if (showMeta() && post.tags.isEmpty() && tagLoader != null &&
-                tagCache[post.key] == null && tagLoading.add(post.key)
+            val loader = tagLoader
+            if (showMeta() && post.tags.isEmpty() && loader != null &&
+                tagCache.get(post.key) == null && tagLoading.add(post.key)
             ) {
-                val loader = tagLoader
-                if (loader != null) {
-                    tagScope.launch {
-                        val loaded = runCatching { loader(post) }.getOrDefault(emptyList())
-                        tagLoading.remove(post.key)
-                        tagCache[post.key] = loaded
-                        val position = currentList.indexOfFirst { it.key == post.key }
-                        if (position >= 0) {
-                            withContext(Dispatchers.Main) { notifyItemChanged(position) }
-                        }
+                tagScope.launch {
+                    val loaded = runCatching { loader(post) }.getOrDefault(emptyList())
+                    tagLoading.remove(post.key)
+                    tagCache.put(post.key, loaded)
+                    val position = currentList.indexOfFirst { it.key == post.key }
+                    if (position >= 0) {
+                        withContext(Dispatchers.Main) { notifyItemChanged(position) }
                     }
                 }
             }
@@ -112,11 +118,7 @@ class PostAdapter(
                 else -> Unit
             }
 
-            if (post.coverUrl.isBlank()) {
-                binding.card.setOnClickListener { onClick(post) }
-                binding.btnDownload.setOnClickListener { onDownload(post) }
-                return
-            }
+            if (post.coverUrl.isBlank()) return
             val coverWidth = context.resources.getDimensionPixelSize(R.dimen.home_cover_width)
             val coverExt = com.jmcomic.android.core.TextUtils.extFromUrl(post.coverUrl, post.ext)
             val coverKind = if (com.jmcomic.android.core.TextUtils.isVideoExt(coverExt)) {
@@ -149,9 +151,6 @@ class PostAdapter(
             ) { bitmap ->
                 if (boundKey == post.key) binding.cover.setImageBitmap(bitmap)
             }
-
-            binding.card.setOnClickListener { onClick(post) }
-            binding.btnDownload.setOnClickListener { onDownload(post) }
         }
     }
 

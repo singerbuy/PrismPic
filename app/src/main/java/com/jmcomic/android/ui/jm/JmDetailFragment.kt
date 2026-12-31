@@ -24,11 +24,17 @@ import com.jmcomic.android.ui.common.applyTopInset
 import com.jmcomic.android.ui.common.dp
 import com.jmcomic.android.ui.common.showSnack
 import com.jmcomic.android.ui.common.tintMenuIcons
+import com.jmcomic.android.data.LocalStoreIo
 import com.jmcomic.android.data.JmFavoriteEntry
 import com.jmcomic.android.data.JmHistoryEntry
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import android.widget.Toast
 import org.json.JSONObject
@@ -52,6 +58,7 @@ class JmDetailFragment : Fragment() {
     private var previewLoaded = false
     private var previewAlbumId = ""
     private var commentsLoaded = false
+    private val renderGate = DetailRenderGate()
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -162,12 +169,20 @@ class JmDetailFragment : Fragment() {
         )
         binding.jmId.text = getString(R.string.jm_id, info.id)
         updateFavoriteIcon(info)
-        container.jmLocal.recordAlbumMetadata(
-            albumId = info.id,
-            title = info.title,
-            author = info.author,
-            coverUrl = info.coverUrl,
-        )
+        val metadataId = info.id
+        val metadataTitle = info.title
+        val metadataAuthor = info.author
+        val metadataCover = info.coverUrl
+        if (renderGate.shouldWriteMetadata(metadataId, metadataTitle, metadataAuthor, metadataCover)) {
+            LocalStoreIo.run {
+                container.jmLocal.recordAlbumMetadata(
+                    albumId = metadataId,
+                    title = metadataTitle,
+                    author = metadataAuthor,
+                    coverUrl = metadataCover,
+                )
+            }
+        }
         binding.tags.visibility = if (info.tags.isEmpty()) View.GONE else View.VISIBLE
         binding.tags.text = info.tags.take(16).joinToString("  ") {
             com.jmcomic.android.core.GlobalTagTranslator.translate(it)
@@ -179,13 +194,21 @@ class JmDetailFragment : Fragment() {
             getString(R.string.jm_chapters) + " (${info.chapters.size})"
         (binding.detailTabs.getTabAt(1)?.customView as? TextView)?.text =
             getString(R.string.jm_chapters) + " (${info.chapters.size})"
-        resumeHistory = container.jmLocal.histories().firstOrNull {
-            it.albumId == info.id && it.chapterId.isNotBlank()
-        }
-        val resume = resumeHistory
-        binding.resumeButton.visibility = if (resume == null) View.GONE else View.VISIBLE
-        binding.resumeButton.text = resume?.let {
-            getString(R.string.jm_resume_reading, it.chapterIndex.coerceAtLeast(1), it.page + 1)
+        val historyAlbumId = info.id
+        if (renderGate.shouldLoadResume(historyAlbumId)) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                val resume = withContext(Dispatchers.IO) {
+                    container.jmLocal.histories().firstOrNull {
+                        it.albumId == historyAlbumId && it.chapterId.isNotBlank()
+                    }
+                }
+                if (_binding == null || !isAdded) return@launch
+                resumeHistory = resume
+                binding.resumeButton.visibility = if (resume == null) View.GONE else View.VISIBLE
+                binding.resumeButton.text = resume?.let {
+                    getString(R.string.jm_resume_reading, it.chapterIndex.coerceAtLeast(1), it.page + 1)
+                }
+            }
         }
         binding.resumeButton.setOnClickListener {
             val history = resumeHistory ?: return@setOnClickListener
@@ -210,8 +233,8 @@ class JmDetailFragment : Fragment() {
                 )
             }
         }
-        if (info.coverUrl.isNotBlank()) loadCover(info.coverUrl, info.title)
-        renderChapters(info)
+        if (renderGate.shouldLoadCover(info.coverUrl)) loadCover(info.coverUrl, info.title)
+        if (renderGate.shouldRenderChapters(info.id, info.chapters)) renderChapters(info)
     }
 
     private fun showDetailTab(index: Int) {
@@ -265,6 +288,12 @@ class JmDetailFragment : Fragment() {
             val data = withContext(Dispatchers.IO) {
                 runCatching { container.jmAdapter()?.comments(albumId, 1) }.getOrNull()
             }
+            if (_binding == null || !isAdded) return@launch
+            if (data == null) {
+                // Allow the next visit to the comments tab to retry after a failure.
+                commentsLoaded = false
+                return@launch
+            }
             binding.commentsContainer.removeAllViews()
             val list = data?.optJSONArray("list") ?: org.json.JSONArray()
             (binding.detailTabs.getTabAt(3)?.customView as? TextView)?.text =
@@ -284,8 +313,8 @@ class JmDetailFragment : Fragment() {
             item.optString("nickname").ifBlank { "匿名" }
         }
         val content = item.optString("content").ifBlank { item.optString("comment") }
-            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("<[^>]+>"), "")
+            .replace(COMMENT_BR, "\n")
+            .replace(COMMENT_TAG, "")
             .replace("&nbsp;", " ")
             .trim()
         val date = item.optString("created_at").ifBlank {
@@ -425,10 +454,12 @@ class JmDetailFragment : Fragment() {
             row.chapterIndex.text = getString(R.string.jm_reader_chapter, chapter.index)
             row.chapterName.text = chapter.name
             row.root.setOnClickListener {
+                val latest = currentInfo ?: info
+                val target = latest.chapters.firstOrNull { it.id == chapter.id } ?: chapter
                 val page = resumeHistory
-                    ?.takeIf { it.chapterId == chapter.id }
+                    ?.takeIf { it.chapterId == target.id }
                     ?.page ?: 0
-                (requireActivity() as MainActivity).openJmReader(info, chapter, page)
+                (requireActivity() as MainActivity).openJmReader(latest, target, page)
             }
             row.root.layoutParams = GridLayout.LayoutParams().apply {
                 width = 0
@@ -461,19 +492,36 @@ class JmDetailFragment : Fragment() {
                         previewUrl = info.coverUrl,
                         author = info.author,
                     )
+                    // Resolve chapters with bounded concurrency instead of one
+                    // serial round-trip per chapter, and actually enqueue the
+                    // planned requests (the planner result used to be discarded).
+                    val gate = Semaphore(4)
+                    val perChapter = coroutineScope {
+                        info.chapters.map { chapter ->
+                            async {
+                                gate.withPermit {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            container.jmAdapter()?.chapterItems(chapter.id, chapter.name).orEmpty()
+                                        }.getOrDefault(emptyList())
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
                     var count = 0
-                    for (chapter in info.chapters) {
-                        val items = withContext(Dispatchers.IO) {
-                            runCatching {
-                                container.jmAdapter()?.chapterItems(chapter.id, chapter.name).orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
+                    var total = 0
+                    perChapter.forEach { items ->
                         if (items.isNotEmpty()) {
-                            container.enqueueAlbum(post, items)
-                            count++
+                            val requests = container.enqueueAlbum(post, items)
+                            if (requests.isNotEmpty()) {
+                                container.downloads.enqueue(requests)
+                                count++
+                                total += requests.size
+                            }
                         }
                     }
-                    binding.root.showSnack("已加入 $count 个章节")
+                    binding.root.showSnack("已加入 $count 个章节（$total 项）")
                 }
             }
             .show()
@@ -525,7 +573,7 @@ class JmDetailFragment : Fragment() {
                         previewUrl = info.coverUrl,
                         author = info.author,
                     )
-                    container.enqueueAlbum(post, items)
+                    container.downloads.enqueue(container.enqueueAlbum(post, items))
                     binding.root.showSnack(getString(R.string.download_enqueued))
                 }
             }
@@ -593,6 +641,8 @@ class JmDetailFragment : Fragment() {
         const val ARG_ALBUM_ID = "album_id"
         const val ARG_TITLE = "title"
         const val ARG_COVER = "cover"
+        private val COMMENT_BR = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+        private val COMMENT_TAG = Regex("<[^>]+>")
 
         fun newInstance(albumId: String, title: String, cover: String): JmDetailFragment =
             JmDetailFragment().apply {

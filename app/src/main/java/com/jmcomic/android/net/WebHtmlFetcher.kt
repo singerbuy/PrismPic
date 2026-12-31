@@ -8,6 +8,8 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +33,8 @@ class WebHtmlFetcher(private val context: Context) {
     private var apiWebView: WebView? = null
     private var apiOrigin: String? = null
     private var apiReady = false
+    /** Serialize callers on the single warm WebView; its client is replaced per call. */
+    private val jsonMutex = Mutex()
 
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun fetch(
@@ -42,9 +46,25 @@ class WebHtmlFetcher(private val context: Context) {
         suspendCancellableCoroutine { continuation ->
             val finished = AtomicBoolean(false)
             var web: WebView? = null
+            val scheduled = mutableListOf<Runnable>()
+
+            fun postDelayedTracked(delayMs: Long, action: () -> Unit) {
+                lateinit var runnable: Runnable
+                runnable = Runnable {
+                    scheduled.remove(runnable)
+                    action()
+                }
+                scheduled.add(runnable)
+                handler.postDelayed(runnable, delayMs)
+            }
 
             fun finish(html: String?) {
                 if (!finished.compareAndSet(false, true)) return
+                // The shared handler also serves fetchJson(); only cancel the
+                // callbacks scheduled by this fetch so no pending evaluate or
+                // timeout runnable outlives the destroyed WebView.
+                scheduled.forEach { handler.removeCallbacks(it) }
+                scheduled.clear()
                 runCatching { web?.stopLoading() }
                 runCatching { web?.destroy() }
                 web = null
@@ -76,9 +96,9 @@ class WebHtmlFetcher(private val context: Context) {
                         JSONTokener(raw ?: "").nextValue() as? String
                     }.getOrNull().orEmpty()
                     if (html.isBlank()) {
-                        if (attempts++ < 15) handler.postDelayed(::evaluate, 1200) else finish(null)
+                        if (attempts++ < 15) postDelayedTracked(1200) { evaluate() } else finish(null)
                     } else if (looksChallenged(html) && attempts++ < 15) {
-                        handler.postDelayed(::evaluate, 1200)
+                        postDelayedTracked(1200) { evaluate() }
                     } else {
                         finish(html)
                     }
@@ -88,7 +108,7 @@ class WebHtmlFetcher(private val context: Context) {
             view.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
                     // Give the Cloudflare JS one tick after onPageFinished.
-                    handler.postDelayed(::evaluate, 800)
+                    postDelayedTracked(800) { evaluate() }
                 }
 
                 override fun onReceivedError(
@@ -97,12 +117,12 @@ class WebHtmlFetcher(private val context: Context) {
                     error: WebResourceError,
                 ) {
                     if (request.isForMainFrame) {
-                        if (attempts++ < 3) handler.postDelayed(::evaluate, 1200) else finish(null)
+                        if (attempts++ < 3) postDelayedTracked(1200) { evaluate() } else finish(null)
                     }
                 }
             }
 
-            handler.postDelayed({ finish(null) }, timeoutMs)
+            postDelayedTracked(timeoutMs) { finish(null) }
             continuation.invokeOnCancellation { finish(null) }
             view.loadUrl(url)
         }
@@ -130,15 +150,18 @@ class WebHtmlFetcher(private val context: Context) {
         siteId: String,
         url: String,
         timeoutMs: Long = 25_000,
-    ): String? = withContext(Dispatchers.Main) {
+    ): String? = jsonMutex.withLock {
+        withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
             val target = runCatching { android.net.Uri.parse(url) }.getOrNull()
             val origin = if (target?.host != null) "${target.scheme}://${target.host}/" else return@suspendCancellableCoroutine
             val finished = AtomicBoolean(false)
             var reloadedOnce = false
+            var timeoutRunnable: Runnable? = null
 
             fun finish(value: String?) {
                 if (!finished.compareAndSet(false, true)) return
+                timeoutRunnable?.let { handler.removeCallbacks(it) }
                 if (continuation.isActive) continuation.resume(value)
             }
 
@@ -166,22 +189,20 @@ class WebHtmlFetcher(private val context: Context) {
                     val body = runCatching {
                         JSONTokener(raw ?: "").nextValue() as? String
                     }.getOrNull().orEmpty().trim()
-                    val looksLikeJson = body.startsWith("[") || body.startsWith("{")
-                    when {
-                        body.isBlank() || looksChallenged(body) || !looksLikeJson -> {
-                            // Clearance may have expired; reload origin once and retry.
-                            if (!reloadedOnce) {
-                                reloadedOnce = true
-                                apiReady = false
-                                view.loadUrl(origin)
-                            } else {
-                                apiReady = false
-                                finish(null)
-                            }
-                        }
-                        else -> {
+                    when (FetchJsonState.action(body, reloadedOnce)) {
+                        FetchJsonState.Action.FINISH -> {
                             apiReady = true
                             finish(body)
+                        }
+                        // Clearance may have expired; reload origin once and retry.
+                        FetchJsonState.Action.RELOAD_ORIGIN -> {
+                            reloadedOnce = true
+                            apiReady = false
+                            view.loadUrl(origin)
+                        }
+                        FetchJsonState.Action.FAIL -> {
+                            apiReady = false
+                            finish(null)
                         }
                     }
                 }
@@ -204,9 +225,11 @@ class WebHtmlFetcher(private val context: Context) {
                 }
             }
 
-            handler.postDelayed({ finish(null) }, timeoutMs)
+            timeoutRunnable = Runnable { finish(null) }
+            handler.postDelayed(timeoutRunnable, timeoutMs)
             continuation.invokeOnCancellation { finish(null) }
             if (apiReady) evaluate() else view.loadUrl(origin)
+        }
         }
     }
 

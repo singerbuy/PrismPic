@@ -24,6 +24,7 @@ import com.jmcomic.android.databinding.SheetReaderSettingsBinding
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import com.jmcomic.android.data.LocalStoreIo
 import com.jmcomic.android.data.model.Post
 import android.widget.Toast
 import android.widget.LinearLayout
@@ -54,6 +55,7 @@ class JmReaderFragment : Fragment() {
     private var pendingResumePage = 0
     private var pendingScrollToBottom = false
     private var currentIndex = 0
+    private val progressGate = ReaderProgressGate()
     private var albumId = ""
     private var albumTitle = ""
     private var albumAuthor = ""
@@ -92,6 +94,7 @@ class JmReaderFragment : Fragment() {
         val chapterName = arguments?.getString(ARG_CHAPTER_NAME).orEmpty()
         val chapterIndex = arguments?.getInt(ARG_CHAPTER_INDEX, 1) ?: 1
         val chapters = parseChapters()
+            .ifEmpty { ReaderChapterHandoff.take(albumId) }
             .ifEmpty {
                 if (chapterId.isBlank()) {
                     emptyList()
@@ -447,7 +450,7 @@ class JmReaderFragment : Fragment() {
             previewUrl = albumCover,
             author = albumAuthor,
         )
-        container.enqueueAlbum(post, state.items)
+        container.downloads.enqueue(container.enqueueAlbum(post, state.items))
         Toast.makeText(requireContext(), R.string.download_enqueued, Toast.LENGTH_SHORT).show()
     }
 
@@ -471,16 +474,27 @@ class JmReaderFragment : Fragment() {
 
     private fun recordProgress(state: JmReaderState, page: Int) {
         if (albumId.isBlank() || state.chapterId.isBlank()) return
-        container.jmLocal.recordProgress(
-            albumId = albumId,
-            title = albumTitle,
-            author = albumAuthor,
-            coverUrl = albumCover,
-            chapterId = state.chapterId,
-            chapterName = state.chapterName,
-            chapterIndex = state.chapterPosition,
-            page = page,
-        )
+        // State re-emits for loading/error/toolbar changes; only persist real page changes.
+        if (!progressGate.shouldRecord(state.chapterId, page)) return
+        val aId = albumId
+        val aTitle = albumTitle
+        val aAuthor = albumAuthor
+        val aCover = albumCover
+        val cId = state.chapterId
+        val cName = state.chapterName
+        val cIndex = state.chapterPosition
+        LocalStoreIo.run {
+            container.jmLocal.recordProgress(
+                albumId = aId,
+                title = aTitle,
+                author = aAuthor,
+                coverUrl = aCover,
+                chapterId = cId,
+                chapterName = cName,
+                chapterIndex = cIndex,
+                page = page,
+            )
+        }
     }
 
     private fun saveProgress() {

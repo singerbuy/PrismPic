@@ -55,15 +55,32 @@ class DownloadService : Service() {
                 notify(notification)
                 if (jobs.isNotEmpty() && pending.isEmpty()) {
                     delay(1200)
-                    stopSelf()
+                    // The collector was suspended during the delay, so a newly
+                    // enqueued job has not been observed yet. Re-check live state.
+                    val downloads = (application as JmApp).container.downloads
+                    val latestPending = downloads.jobs.value.count { !it.status.isTerminal }
+                    if (DownloadServicePolicy.shouldStopAfterIdleDelay(
+                            downloads.active.value,
+                            latestPending,
+                        )
+                    ) {
+                        stopSelf()
+                    }
                 }
             }
         }
         // A service can be started with an empty queue during a race; stop soon.
         scope.launch {
             delay(1500)
-            val jobs = (application as JmApp).container.downloads.jobs.value
-            if (jobs.none { !it.status.isTerminal }) stopSelf()
+            val downloads = (application as JmApp).container.downloads
+            val latestPending = downloads.jobs.value.count { !it.status.isTerminal }
+            if (DownloadServicePolicy.shouldStopAfterIdleDelay(
+                    downloads.active.value,
+                    latestPending,
+                )
+            ) {
+                stopSelf()
+            }
         }
     }
 

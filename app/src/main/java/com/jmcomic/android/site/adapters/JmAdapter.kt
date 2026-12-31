@@ -54,9 +54,13 @@ class JmAdapter(
         detail = true,
     )
 
-    private val ts: Long = System.currentTimeMillis() / 1000
-    private val token: String = JmCrypto.token(ts)
-    private val tokenParam: String = JmCrypto.tokenParam(ts)
+    /**
+     * JM signs every request with a timestamp (token/tokenparam) and derives the
+     * response decryption key from the same timestamp, so it must be computed
+     * per request instead of once at construction (a long-lived process would
+     * otherwise keep sending an expired timestamp).
+     */
+    private fun nowSeconds(): Long = System.currentTimeMillis() / 1000
 
     @Volatile
     private var apiIndex: Int = 0
@@ -72,7 +76,6 @@ class JmAdapter(
     private val scrambleCache = ConcurrentHashMap<String, Int>()
     @Volatile private var catalogCache: JmFilterCatalog? = null
     @Volatile private var catalogAt: Long = 0L
-    private val tagCache = ConcurrentHashMap<String, List<String>>()
 
     override val referer: String
         get() = "https://${JmDomainManager.apiHosts(settings).let { it[apiIndex % it.size] }}/"
@@ -87,11 +90,11 @@ class JmAdapter(
     )
 
     // -- protocol --------------------------------------------------------
-    private fun apiHeaders(): Map<String, String> = mapOf(
+    private fun apiHeaders(ts: Long = nowSeconds()): Map<String, String> = mapOf(
         "User-Agent" to UserAgents.JM_APP,
         "Accept" to "*/*",
-        "token" to token,
-        "tokenparam" to tokenParam,
+        "token" to JmCrypto.token(ts),
+        "tokenparam" to JmCrypto.tokenParam(ts),
     )
 
     private fun apiUrl(path: String): String =
@@ -141,12 +144,13 @@ class JmAdapter(
                 ?: hosts.minByOrNull { hostFailures[it] ?: 0 }
                 ?: hosts[0]
             val url = "https://$host$path"
+            val ts = nowSeconds()
             try {
                 val text = http.getText(
                     siteId = id,
                     url = url,
                     params = params,
-                    headers = apiHeaders(),
+                    headers = apiHeaders(ts),
                     referer = "https://$host/",
                     timeoutSec = 15,
                     retries = 0,
@@ -183,12 +187,13 @@ class JmAdapter(
         while (attempts < maxOf(6, hosts.size * 2)) {
             val host = hosts.minByOrNull { hostFailures[it] ?: 0 } ?: hosts[0]
             val url = "https://$host$path"
+            val ts = nowSeconds()
             try {
                 val text = http.postForm(
                     siteId = id,
                     url = url,
                     form = form,
-                    headers = apiHeaders(),
+                    headers = apiHeaders(ts),
                     referer = "https://$host/",
                     timeoutSec = 25,
                     retries = 0,
@@ -215,7 +220,11 @@ class JmAdapter(
         JSONObject(apiPostRaw(path, form))
 
     /** Post that preserves non-200 envelopes so callers can read error messages. */
-    private suspend fun apiPostEnvelope(path: String, form: Map<String, String>): JSONObject {
+    private suspend fun apiPostEnvelope(
+        path: String,
+        form: Map<String, String>,
+        ts: Long = nowSeconds(),
+    ): JSONObject {
         ensureCookies()
         var last: Exception? = null
         val hosts = JmDomainManager.apiHosts(settings)
@@ -226,7 +235,7 @@ class JmAdapter(
                     siteId = id,
                     url = "https://$host$path",
                     form = form,
-                    headers = apiHeaders(),
+                    headers = apiHeaders(ts),
                     referer = "https://$host/",
                     timeoutSec = 25,
                     retries = 0,
@@ -368,37 +377,6 @@ class JmAdapter(
                 clientPage % 2 == 0 && content.length() >= PAGE_SIZE
         }
         return GalleryPage(posts = posts, page = clientPage, hasMore = hasMore, total = total)
-    }
-
-    private suspend fun hydrateTags(posts: List<Post>): List<Post> {
-        val missing = posts.filter { it.tags.isEmpty() }
-        if (missing.isEmpty()) return posts
-        return coroutineScope {
-        val semaphore = Semaphore(64)
-            val loaded = missing.map { post ->
-                async {
-                    semaphore.withPermit {
-                        val tags = runCatching { tagsFor(post.id) }.getOrDefault(emptyList())
-                        if (tags.isEmpty()) post else post.copy(tags = tags)
-                    }
-                }
-            }.awaitAll().associateBy { it.id }
-            posts.map { loaded[it.id] ?: it }
-        }
-    }
-
-    private suspend fun tagsFor(albumId: String): List<String> {
-        tagCache[albumId]?.let { return it }
-        val album = api(
-            "/album",
-            mapOf("id" to albumId),
-            limiterIntervalSec = 0.0,
-            limiterKey = "jm-tags",
-        )
-        val tags = stringArray(album.optJSONArray("tags"))
-            .ifEmpty { TextUtils.splitTags(album.optString("tags")) }
-        tagCache[albumId] = tags
-        return tags
     }
 
     override suspend fun detail(post: Post): Post {
@@ -549,8 +527,9 @@ class JmAdapter(
             retries = 1,
             limiterIntervalSec = 0.5,
         )
-        val match = Regex("var\\s+scramble_id\\s*=\\s*(\\d+)").find(html)
+        val match = SCRAMBLE_REGEX.find(html)
         val value = match?.groupValues?.get(1)?.toIntOrNull() ?: DEFAULT_SCRAMBLE
+        if (scrambleCache.size >= MAX_CACHE_ENTRIES) scrambleCache.clear()
         scrambleCache[photoId] = value
         return value
     }
@@ -559,12 +538,15 @@ class JmAdapter(
     /** One-shot login: credentials are never persisted, only the AVS cookie. */
     suspend fun login(username: String, password: String): String {
         ensureCookies()
-        val host = API_HOSTS[apiIndex]
+        // Use the same host list as apiUrl() so a custom domain logs in on the right host.
+        val hosts = JmDomainManager.apiHosts(settings)
+        val host = hosts[apiIndex % hosts.size]
+        val ts = nowSeconds()
         val text = http.postForm(
             siteId = id,
             url = "https://$host/login",
             form = mapOf("username" to username, "password" to password),
-            headers = apiHeaders(),
+            headers = apiHeaders(ts),
             referer = "https://$host/",
             timeoutSec = 25,
             retries = 1,
@@ -578,10 +560,9 @@ class JmAdapter(
         if (session.isBlank()) {
             throw NetworkException("JM 登录未返回有效会话（AVS 为空）")
         }
-        // Keep the session valid across API-host rotation.
-        API_HOSTS.forEach { apiHost ->
-            http.cookies.put(id, "AVS", session, domain = apiHost)
-        }
+        // Keep the session valid across API-host rotation; one batch write
+        // instead of one full cookies.json rewrite per host.
+        http.cookies.putAll(id, "AVS", session, hosts)
         val name = data.optString("username").ifBlank { username }
         settings.jmUsername = name
         settings.jmUserId = data.optString("uid")
@@ -742,7 +723,8 @@ class JmAdapter(
         if (dailyId.isBlank()) return "已签到"
         val form = mutableMapOf("user_id" to uid, "daily_id" to dailyId)
         if (!date.isNullOrBlank()) form["date"] = date
-        val envelope = apiPostEnvelope("/daily_chk", form)
+        val ts = nowSeconds()
+        val envelope = apiPostEnvelope("/daily_chk", form, ts)
         val code = envelope.optInt("code", -1)
         val encrypted = envelope.optString("data")
         val decrypted = if (encrypted.isBlank()) "" else
@@ -817,11 +799,15 @@ class JmAdapter(
         apiPost("/tags_favorite_update", mapOf("type" to action, "tags" to tags))
 
     suspend fun postsByIds(ids: List<String>): GalleryPage = coroutineScope {
+        // Batch lookups used to fan out one /album request per id with no cap.
+        val semaphore = Semaphore(MAX_BATCH_CONCURRENCY)
         val posts = ids.distinct().map { id ->
             async {
-                runCatching {
-                    detail(Post(site = "jm", id = id))
-                }.getOrNull()
+                semaphore.withPermit {
+                    runCatching {
+                        detail(Post(site = "jm", id = id))
+                    }.getOrNull()
+                }
             }
         }.awaitAll().filterNotNull()
         GalleryPage(posts = posts, page = 1, hasMore = false, total = posts.size)
@@ -933,9 +919,9 @@ class JmAdapter(
         private const val PAGE_SIZE = 80
         private const val CLIENT_PAGE_SIZE = 40
         private const val DEFAULT_SCRAMBLE = 220980
-
-        /** Public API hosts from jmcomic 2.7.x (shuffled like upstream). */
-        private val API_HOSTS = JmDomainManager.API_CANDIDATES
+        private const val MAX_CACHE_ENTRIES = 512
+        private const val MAX_BATCH_CONCURRENCY = 5
+        private val SCRAMBLE_REGEX = Regex("var\\s+scramble_id\\s*=\\s*(\\d+)")
 
         /** Public image hosts. */
         private val IMG_HOSTS = JmDomainManager.IMAGE_CANDIDATES

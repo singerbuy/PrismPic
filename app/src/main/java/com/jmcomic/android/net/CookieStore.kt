@@ -2,6 +2,7 @@ package com.jmcomic.android.net
 
 import android.content.Context
 import android.net.Uri
+import com.jmcomic.android.core.AtomicFiles
 import com.jmcomic.android.core.Logx
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -39,6 +40,11 @@ class CookieStore(context: Context) : CookieJar {
     private val records = mutableListOf<Record>()
     private val hostToSite = ConcurrentHashMap<String, String>()
     private val lock = Any()
+    @Volatile
+    private var lastSavedJson: String? = null
+    /** Parsed Cookie objects rebuilt lazily; invalidated on any mutation. */
+    @Volatile
+    private var cookieCache: List<Cookie>? = null
 
     init {
         load()
@@ -63,14 +69,16 @@ class CookieStore(context: Context) : CookieJar {
 
     // -- CookieJar -------------------------------------------------------
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
-        val now = System.currentTimeMillis() / 1000
-        val result = mutableListOf<Cookie>()
-        synchronized(lock) {
-            records.forEach { record ->
-                if (record.expires in 1 until now) return@forEach
-                val cookie = runCatching { toCookie(record) }.getOrNull() ?: return@forEach
-                if (cookie.matches(url)) result.add(cookie)
-            }
+        val nowMs = System.currentTimeMillis()
+        // Rebuild Cookie objects only when the store changed, not on every request.
+        val all = cookieCache ?: synchronized(lock) {
+            cookieCache ?: records.mapNotNull { runCatching { toCookie(it) }.getOrNull() }
+                .also { cookieCache = it }
+        }
+        val result = ArrayList<Cookie>()
+        for (cookie in all) {
+            if (cookie.expiresAt <= nowMs) continue
+            if (cookie.matches(url)) result.add(cookie)
         }
         return result
     }
@@ -100,7 +108,10 @@ class CookieStore(context: Context) : CookieJar {
                 if (index >= 0) records[index] = record else records.add(record)
                 changed = true
             }
-            if (changed) saveLocked()
+            if (changed) {
+                cookieCache = null
+                saveLocked()
+            }
         }
     }
 
@@ -137,6 +148,46 @@ class CookieStore(context: Context) : CookieJar {
                     it.domain.equals(effectiveDomain, ignoreCase = true) && it.path == path
             }
             if (index >= 0) records[index] = record else records.add(record)
+            cookieCache = null
+            saveLocked()
+        }
+    }
+
+    /**
+     * Batch variant of [put] for one cookie value shared across several domains
+     * (e.g. JM's AVS session across API hosts): one cache invalidation and one
+     * disk write instead of one per domain.
+     */
+    fun putAll(
+        siteId: String,
+        name: String,
+        value: String,
+        domains: List<String>,
+        path: String = "/",
+        secure: Boolean = false,
+    ) {
+        if (domains.isEmpty()) return
+        synchronized(lock) {
+            domains.forEach { domain ->
+                val hostOnly = domain.isBlank()
+                val effectiveDomain = domain.ifBlank { siteId }.removePrefix(".")
+                val record = Record(
+                    siteId = siteId,
+                    name = name,
+                    value = value,
+                    domain = effectiveDomain,
+                    path = path,
+                    secure = secure,
+                    expires = 0L,
+                    hostOnly = hostOnly,
+                )
+                val index = records.indexOfFirst {
+                    it.siteId == siteId && it.name == name &&
+                        it.domain.equals(effectiveDomain, ignoreCase = true) && it.path == path
+                }
+                if (index >= 0) records[index] = record else records.add(record)
+            }
+            cookieCache = null
             saveLocked()
         }
     }
@@ -166,6 +217,7 @@ class CookieStore(context: Context) : CookieJar {
                 val index = records.indexOfFirst { it.siteId == siteId && it.name == name }
                 if (index >= 0) records[index] = record else records.add(record)
             }
+            cookieCache = null
             saveLocked()
         }
         Logx.d("CookieStore", "webview cookies merged for $siteId: ${cookies.size}")
@@ -174,6 +226,7 @@ class CookieStore(context: Context) : CookieJar {
     fun clearSite(siteId: String) {
         synchronized(lock) {
             records.removeAll { it.siteId == siteId }
+            cookieCache = null
             saveLocked()
         }
     }
@@ -181,6 +234,7 @@ class CookieStore(context: Context) : CookieJar {
     fun clearAll() {
         synchronized(lock) {
             records.clear()
+            cookieCache = null
             saveLocked()
         }
     }
@@ -209,7 +263,9 @@ class CookieStore(context: Context) : CookieJar {
     private fun load() {
         if (!file.exists()) return
         runCatching {
-            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val text = file.readText(Charsets.UTF_8)
+            lastSavedJson = text
+            val root = JSONObject(text)
             val sites = root.optJSONObject("sites") ?: return@runCatching
             synchronized(lock) {
                 records.clear()
@@ -286,12 +342,11 @@ class CookieStore(context: Context) : CookieJar {
                 sites.put(siteId, payload)
             }
             val root = JSONObject().put("sites", sites)
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(root.toString(2), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(root.toString(2), Charsets.UTF_8)
-                tmp.delete()
-            }
+            // Compact JSON: pretty-printing tripled the size and CPU of every save.
+            val text = root.toString()
+            if (!CookieSavePolicy.shouldWrite(lastSavedJson, text)) return@runCatching
+            AtomicFiles.writeText(file, text)
+            lastSavedJson = text
         }.onFailure { Logx.w("CookieStore", "save failed", it) }
     }
 
@@ -301,10 +356,12 @@ class CookieStore(context: Context) : CookieJar {
             "com.au", "net.au", "co.jp", "co.kr", "com.br", "com.tw", "com.hk",
         )
 
+        private val NUMERIC_HOST = Regex("^[0-9.]+$")
+
         fun rootDomain(host: String): String {
             val clean = host.lowercase().trim('.')
             if (clean.isEmpty()) return ""
-            if (clean.matches(Regex("^[0-9.]+$"))) return clean
+            if (NUMERIC_HOST.matches(clean)) return clean
             val parts = clean.split('.').filter { it.isNotEmpty() }
             if (parts.size <= 2) return parts.joinToString(".")
             val lastTwo = parts.takeLast(2).joinToString(".")

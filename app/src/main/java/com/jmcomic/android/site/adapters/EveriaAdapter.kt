@@ -1,5 +1,7 @@
 package com.jmcomic.android.site.adapters
 
+import com.jmcomic.android.core.sharedRegex
+
 import com.jmcomic.android.core.ParseException
 import com.jmcomic.android.core.Settings
 import com.jmcomic.android.core.TextUtils
@@ -119,7 +121,7 @@ class EveriaAdapter(
         doc.select("img[src]").forEach { img ->
             val src = TextUtils.resolve(BASE, img.attr("src").trim())
             if (!src.startsWith("http")) return@forEach
-            if (!Regex("\\.(webp|jpe?g|png|gif)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(src)) return@forEach
+            if (!sharedRegex("(?i)\\.(webp|jpe?g|png|gif)(\\?|$)").containsMatchIn(src)) return@forEach
             if (!seen.add(src)) return@forEach
             val size = sizeOf(src)
             items.add(
@@ -155,7 +157,7 @@ class EveriaAdapter(
     }
 
     private fun resolveCategoryPath(keyword: String): String? {
-        val tokens = keyword.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val tokens = keyword.trim().split(sharedRegex("\\s+")).filter { it.isNotBlank() }
         if (tokens.isEmpty()) return null
         val paths = tokens.map { token ->
             val term = token.lowercase()

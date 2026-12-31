@@ -42,6 +42,8 @@ class DiversityFragment : Fragment() {
     private lateinit var gridAdapter: DiversityGridAdapter
     private var suppress = false
     private var lastKey = ""
+    private var lastView = ""
+    private var lastRequires: Set<String> = emptySet()
 
     private var viewButtons: Map<String, MaterialButton> = emptyMap()
     private var requires: Map<String, CheckBox> = emptyMap()
@@ -135,6 +137,10 @@ class DiversityFragment : Fragment() {
             setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         }
 
+    private fun syncSpinner(spinner: android.widget.Spinner, target: Int) {
+        if (spinner.selectedItemPosition != target) spinner.setSelection(target)
+    }
+
     private fun spinnerListener(onSelected: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {
         override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = onSelected(position)
         override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -149,20 +155,25 @@ class DiversityFragment : Fragment() {
         }
         suppress = true
         try {
-            viewButtons.forEach { (code, button) ->
-                val selected = code == state.view
-                styleToggle(button, selected)
-                button.alpha = if (selected) 1f else 0.9f
+            if (state.view != lastView || state.requires != lastRequires) {
+                lastView = state.view
+                lastRequires = state.requires
+                viewButtons.forEach { (code, button) ->
+                    val selected = code == state.view
+                    styleToggle(button, selected)
+                    button.alpha = if (selected) 1f else 0.9f
+                }
+                requires.forEach { (code, check) ->
+                    val main = code == state.view
+                    check.isEnabled = !main
+                    check.alpha = if (main) 0.38f else 1f
+                    check.isChecked = !main && code in state.requires
+                }
             }
-            requires.forEach { (code, check) ->
-                val main = code == state.view
-                check.isEnabled = !main
-                check.alpha = if (main) 0.38f else 1f
-                check.isChecked = !main && code in state.requires
-            }
-            binding.sortSpinner.setSelection(DiversityConst.SORTS.keys.toList().indexOf(state.sort).coerceAtLeast(0))
-            binding.sizeSpinner.setSelection(DiversityConst.SIZES.indexOf(state.size).coerceAtLeast(0))
-            binding.thumbSpinner.setSelection(DiversityConst.THUMBS.keys.toList().indexOf(state.thumb).coerceAtLeast(0))
+            // setSelection re-triggers layout and callbacks even when unchanged.
+            syncSpinner(binding.sortSpinner, DiversityConst.SORTS.keys.toList().indexOf(state.sort).coerceAtLeast(0))
+            syncSpinner(binding.sizeSpinner, DiversityConst.SIZES.indexOf(state.size).coerceAtLeast(0))
+            syncSpinner(binding.thumbSpinner, DiversityConst.THUMBS.keys.toList().indexOf(state.thumb).coerceAtLeast(0))
         } finally {
             suppress = false
         }

@@ -6,11 +6,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** Local E-Hentai favourites; entries can still be synced to EH later. */
+/**
+ * Local E-Hentai favourites and reading history.
+ *
+ * Both lists are cached in memory after the first read so page turns do not
+ * re-parse the history JSON, and every write is atomic via
+ * [HistoryJsonFiles.writeAtomically].
+ */
 class EhLocalStore(context: Context) {
     private val file = File(context.filesDir, "gallery/eh_favorites.json")
     private val historyFile = File(context.filesDir, "gallery/eh_history.json")
     private val lock = Any()
+    private var favoriteCache: MutableList<Entry>? = null
+    private var historyCache: MutableList<History>? = null
 
     data class Entry(
         val id: String,
@@ -34,21 +42,12 @@ class EhLocalStore(context: Context) {
     }
 
     fun list(): List<Entry> = synchronized(lock) {
-        read().mapNotNull { obj ->
-            val id = obj.optString("id")
-            if (id.isBlank()) null else Entry(
-                id = id,
-                title = obj.optString("title"),
-                author = obj.optString("author"),
-                coverUrl = obj.optString("cover"),
-                pageUrl = obj.optString("page_url"),
-                pages = obj.optInt("pages"),
-                addedAt = obj.optLong("added_at"),
-            )
-        }.sortedByDescending { it.addedAt }
+        favoriteEntries().sortedByDescending { it.addedAt }
     }
 
-    fun isFavorite(id: String): Boolean = list().any { it.id == id }
+    fun isFavorite(id: String): Boolean = synchronized(lock) {
+        favoriteEntries().any { it.id == id }
+    }
 
     data class History(
         val post: Post,
@@ -59,31 +58,39 @@ class EhLocalStore(context: Context) {
 
     fun saveHistory(post: Post, page: Int, total: Int) {
         synchronized(lock) {
-            val entries = historyList().filter { it.post.id != post.id }.toMutableList()
+            val entries = historyEntries().filter { it.post.id != post.id }.toMutableList()
             entries.add(0, History(post, page.coerceAtLeast(0), total, System.currentTimeMillis()))
-            writeHistory(entries)
+            persistHistory(entries)
         }
     }
 
-    fun lastHistory(): History? = historyList().maxByOrNull { it.updatedAt }
+    fun lastHistory(): History? = synchronized(lock) {
+        historyEntries().maxByOrNull { it.updatedAt }
+    }
 
-    fun histories(): List<History> = historyList().sortedByDescending { it.updatedAt }
+    fun histories(): List<History> = synchronized(lock) {
+        historyEntries().sortedByDescending { it.updatedAt }
+    }
 
     fun removeHistory(id: String) {
         synchronized(lock) {
-            writeHistory(historyList().filter { it.post.id != id })
+            val entries = historyEntries()
+            if (entries.removeAll { it.post.id == id }) persistHistory(entries)
         }
     }
 
     fun clearHistory() {
         synchronized(lock) {
-            historyFile.delete()
+            historyCache = mutableListOf()
+            HistoryJsonFiles.writeAtomically(historyFile, "[]")
         }
     }
 
-    private fun writeHistory(entries: List<History>) {
+    private fun persistHistory(entries: List<History>) {
+        val kept = entries.take(50).toMutableList()
+        historyCache = kept
         val array = JSONArray()
-        entries.take(50).forEach { h ->
+        kept.forEach { h ->
             array.put(
                 JSONObject()
                     .put("id", h.post.id)
@@ -97,43 +104,48 @@ class EhLocalStore(context: Context) {
                     .put("updated_at", h.updatedAt),
             )
         }
-        historyFile.parentFile?.mkdirs()
-        historyFile.writeText(array.toString())
+        HistoryJsonFiles.writeAtomically(historyFile, array.toString())
     }
 
-    private fun historyList(): List<History> {
-        if (!historyFile.exists()) return emptyList()
-        return runCatching {
-            val array = JSONArray(historyFile.readText())
-            (0 until array.length()).mapNotNull { index ->
-                val obj = array.optJSONObject(index) ?: return@mapNotNull null
-                val id = obj.optString("id")
-                if (id.isBlank()) return@mapNotNull null
-                History(
-                    post = Post(
-                        site = "eh",
-                        id = id,
-                        title = obj.optString("title"),
-                        author = obj.optString("author"),
-                        previewUrl = obj.optString("cover"),
-                        pageUrl = obj.optString("page_url"),
-                        itemCount = obj.optInt("pages"),
-                    ),
-                    page = obj.optInt("page"),
-                    total = obj.optInt("total"),
-                    updatedAt = obj.optLong("updated_at"),
-                )
-            }
-        }.getOrDefault(emptyList())
+    private fun historyEntries(): MutableList<History> {
+        historyCache?.let { return it }
+        val loaded = if (!historyFile.exists()) {
+            mutableListOf()
+        } else {
+            runCatching {
+                val array = JSONArray(historyFile.readText())
+                (0 until array.length()).mapNotNull { index ->
+                    val obj = array.optJSONObject(index) ?: return@mapNotNull null
+                    val id = obj.optString("id")
+                    if (id.isBlank()) return@mapNotNull null
+                    History(
+                        post = Post(
+                            site = "eh",
+                            id = id,
+                            title = obj.optString("title"),
+                            author = obj.optString("author"),
+                            previewUrl = obj.optString("cover"),
+                            pageUrl = obj.optString("page_url"),
+                            itemCount = obj.optInt("pages"),
+                        ),
+                        page = obj.optInt("page"),
+                        total = obj.optInt("total"),
+                        updatedAt = obj.optLong("updated_at"),
+                    )
+                }.toMutableList()
+            }.getOrDefault(mutableListOf())
+        }
+        historyCache = loaded
+        return loaded
     }
 
     fun toggle(post: Post): Boolean {
         synchronized(lock) {
-            val entries = list().toMutableList()
+            val entries = favoriteEntries()
             val existing = entries.indexOfFirst { it.id == post.id }
             if (existing >= 0) {
                 entries.removeAt(existing)
-                write(entries)
+                persistFavorites(entries)
                 return false
             }
             entries.add(
@@ -146,9 +158,33 @@ class EhLocalStore(context: Context) {
                     pages = post.itemCount,
                 ),
             )
-            write(entries)
+            persistFavorites(entries)
             return true
         }
+    }
+
+    private fun favoriteEntries(): MutableList<Entry> {
+        favoriteCache?.let { return it }
+        val loaded = read().mapNotNull { obj ->
+            val id = obj.optString("id")
+            if (id.isBlank()) null else Entry(
+                id = id,
+                title = obj.optString("title"),
+                author = obj.optString("author"),
+                coverUrl = obj.optString("cover"),
+                pageUrl = obj.optString("page_url"),
+                pages = obj.optInt("pages"),
+                addedAt = obj.optLong("added_at"),
+            )
+        }.toMutableList()
+        favoriteCache = loaded
+        return loaded
+    }
+
+    private fun persistFavorites(entries: List<Entry>) {
+        val kept = entries.sortedByDescending { it.addedAt }.toMutableList()
+        favoriteCache = kept
+        write(kept)
     }
 
     private fun read(): List<JSONObject> {
@@ -170,10 +206,9 @@ class EhLocalStore(context: Context) {
                     .put("cover", e.coverUrl)
                     .put("page_url", e.pageUrl)
                     .put("pages", e.pages)
-                    .put("added_at", System.currentTimeMillis()),
+                    .put("added_at", e.addedAt),
             )
         }
-        file.parentFile?.mkdirs()
-        file.writeText(array.toString())
+        HistoryJsonFiles.writeAtomically(file, array.toString())
     }
 }

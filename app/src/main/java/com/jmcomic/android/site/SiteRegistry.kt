@@ -33,6 +33,7 @@ class SiteRegistry(
 ) {
 
     private val webFetcher = WebHtmlFetcher(context.applicationContext)
+    private val filterSplit = Regex("[,;\\s]+")
 
     private val builtins: List<SiteAdapter> = listOf(
         JmAdapter(http, settings),
@@ -53,8 +54,9 @@ class SiteRegistry(
     )
 
     private val ruleLoader = RuleLoader(context, http, settings)
-    private var rules: List<SiteAdapter> = emptyList()
     private var current: List<SiteAdapter> = emptyList()
+    /** Id index rebuilt with [current]; image header lookups hit it per request. */
+    private var byId: Map<String, SiteAdapter> = emptyMap()
 
     val ruleErrors = MutableStateFlow<List<String>>(emptyList())
     val ruleCount = MutableStateFlow(0)
@@ -65,26 +67,25 @@ class SiteRegistry(
 
     fun reloadRules(): Int {
         val result = ruleLoader.load()
-        val merged = linkedMapOf<String, SiteAdapter>()
-        builtins.forEach { merged[it.id] = it }
-        result.adapters.forEach { adapter ->
-            if (merged.containsKey(adapter.id) && !adapter.overrideBuiltin) {
-                ruleErrors.value = ruleErrors.value + "${adapter.id}: 与内置站点同名，需 override=true"
-                return@forEach
-            }
-            merged[adapter.id] = adapter
-        }
-        rules = result.adapters
-        current = merged.values.filter { allowed(it.id) }
+        val merged = SiteRuleMerge.merge(
+            builtins = builtins,
+            builtinId = { it.id },
+            rules = result.adapters,
+            ruleId = { it.id },
+            ruleOverride = { it.overrideBuiltin },
+            loadErrors = result.errors,
+        )
+        current = merged.adapters.filter { allowed(it.id) }
+        byId = current.associateBy { it.id }
         ruleCount.value = result.adapters.size
-        ruleErrors.value = result.errors
+        ruleErrors.value = merged.errors
         Logx.i("Registry", "loaded ${current.size} sites (${result.adapters.size} rules)")
         return current.size
     }
 
     fun sites(): List<SiteAdapter> = current
 
-    fun get(siteId: String): SiteAdapter? = current.firstOrNull { it.id == siteId }
+    fun get(siteId: String): SiteAdapter? = byId[siteId]
 
     fun require(siteId: String): SiteAdapter =
         get(siteId) ?: current.firstOrNull()
@@ -92,7 +93,7 @@ class SiteRegistry(
 
     fun defaultSite(): String {
         val configured = settings.site
-        if (current.any { it.id == configured }) return configured
+        if (byId.containsKey(configured)) return configured
         return current.firstOrNull()?.id ?: "yande"
     }
 
@@ -104,7 +105,7 @@ class SiteRegistry(
     private fun allowed(siteId: String): Boolean {
         val mode = settings.siteMode.lowercase()
         val ids = settings.siteFilter
-            .split(Regex("[,;\\s]+"))
+            .split(filterSplit)
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
         val key = siteId.lowercase()
