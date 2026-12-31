@@ -1,31 +1,52 @@
 package com.jmcomic.android.net
 
-import java.util.concurrent.ConcurrentHashMap
+import java.util.LinkedHashMap
 
 /**
  * Wildcard (`*`, `?`) matcher used by proxy bypass rules. Compiled regexes are
- * cached because bypass checks run on every request route decision.
+ * cached with access-count + recency (LFU/LRU) eviction so hot bypass rules
+ * survive high-churn rule bursts.
  */
 class GlobMatcher(private val maxEntries: Int = 128) {
 
-    private val cache = ConcurrentHashMap<String, Regex>()
+    private class Cached(val regex: Regex, var hits: Long, var lastUsed: Long)
+
+    private val cache = LinkedHashMap<String, Cached>(maxEntries, 0.75f, true)
     private val compileLock = Any()
+    private var clock = 0L
 
     fun matches(pattern: String, value: String): Boolean {
-        val regex = cache[pattern] ?: synchronized(compileLock) {
-            // Serialize compile + eviction so a concurrent compilation is never
-            // wiped by another thread's capacity eviction.
-            cache[pattern] ?: build(pattern).also { compiled ->
+        val regex = synchronized(compileLock) {
+            val now = ++clock
+            val existing = cache[pattern]
+            if (existing != null) {
+                if (existing.hits < Long.MAX_VALUE) existing.hits++
+                existing.lastUsed = now
+                existing.regex
+            } else {
+                val compiled = build(pattern)
                 if (cache.size >= maxEntries) {
-                    cache.keys.firstOrNull { it != pattern }?.let(cache::remove)
+                    // Evict the least-used entry, breaking ties by least-recently-used.
+                    cache.entries.asSequence()
+                        .filter { it.key != pattern }
+                        .minWithOrNull(
+                            compareBy<MutableMap.MutableEntry<String, Cached>> { it.value.hits }
+                                .thenBy { it.value.lastUsed },
+                        )?.let { cache.remove(it.key) }
                 }
-                cache[pattern] = compiled
+                cache[pattern] = Cached(compiled, 1L, now)
+                compiled
             }
         }
         return regex.matches(value)
     }
 
-    fun size(): Int = cache.size
+    fun size(): Int = synchronized(compileLock) { cache.size }
+
+    /** Direct cache inspection seam for asserting hot entries are retained, not recompiled. */
+    internal fun contains(pattern: String): Boolean = synchronized(compileLock) {
+        cache.containsKey(pattern)
+    }
 
     private fun build(pattern: String): Regex = Regex(
         buildString {

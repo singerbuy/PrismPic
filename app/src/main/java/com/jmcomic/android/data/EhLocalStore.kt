@@ -26,12 +26,21 @@ class EhLocalStore internal constructor(
     private val lock = Any()
     private var favoriteCache: MutableList<Entry>? = null
     private var historyCache: MutableList<History>? = null
+    private var lastUpdatedAt = 0L
 
     /** Injectable atomic writer (only accessed while holding [lock]) for write-failure tests. */
     @Volatile
     internal var writer: (File, String) -> Boolean = { target, content ->
         HistoryJsonFiles.writeAtomically(target, content)
     }
+
+    /** Injectable wall clock for monotonic-timestamp tests; defaults to system time. */
+    @Volatile
+    internal var clock: () -> Long = { System.currentTimeMillis() }
+
+    /** Never move a newly written timestamp backwards on system clock rollback. */
+    private fun monotonicUpdatedAt(candidate: Long): Long =
+        maxOf(candidate, lastUpdatedAt + 1, historyEntries().maxOfOrNull { it.updatedAt } ?: 0L)
 
     data class Entry(
         val id: String,
@@ -69,20 +78,23 @@ class EhLocalStore internal constructor(
         val updatedAt: Long,
     )
 
+    /** @param updatedAt explicit delayed-write timestamp, or negative to generate a monotonic now. */
     @JvmOverloads
     fun saveHistory(
         post: Post,
         page: Int,
         total: Int,
-        updatedAt: Long = System.currentTimeMillis(),
+        updatedAt: Long = -1L,
     ) {
         synchronized(lock) {
             val existing = historyEntries().firstOrNull { it.post.id == post.id }
+            val requested = if (updatedAt < 0L) monotonicUpdatedAt(clock()) else updatedAt
             // A delayed old write must never roll back a newer reading position.
-            if (existing != null && updatedAt < existing.updatedAt) return@synchronized
+            if (existing != null && requested < existing.updatedAt) return@synchronized
+            val at = monotonicUpdatedAt(requested)
             val entries = historyEntries().filter { it.post.id != post.id }.toMutableList()
-            entries.add(0, History(post, page.coerceAtLeast(0), total, maxOf(updatedAt, existing?.updatedAt ?: 0L)))
-            persistHistory(entries)
+            entries.add(0, History(post, page.coerceAtLeast(0), total, at))
+            if (persistHistory(entries)) lastUpdatedAt = at
         }
     }
 
@@ -101,11 +113,15 @@ class EhLocalStore internal constructor(
         }
     }
 
-    fun clearHistory() {
-        synchronized(lock) {
-            // Commit the memory cache only after "[]" is durable, otherwise the
-            // UI reports an empty history that resurrects after restart.
-            if (persist(historyFile, "[]")) historyCache = mutableListOf()
+    /** @return true only after "[]" is durable and the memory cache was cleared. */
+    fun clearHistory(): Boolean = synchronized(lock) {
+        // Commit the memory cache only after "[]" is durable, otherwise the
+        // UI reports an empty history that resurrects after restart.
+        if (persist(historyFile, "[]")) {
+            historyCache = mutableListOf()
+            true
+        } else {
+            false
         }
     }
 

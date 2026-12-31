@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -154,8 +155,17 @@ class EhHistoryActivity : AppCompatActivity() {
             .setMessage("清空全部 EH 观看历史？")
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.eh_history_clear) { _, _ ->
-                container.ehLocal.clearHistory()
-                reload()
+                lifecycleScope.launch {
+                    val cleared = withContext(Dispatchers.IO) { container.ehLocal.clearHistory() }
+                    if (!cleared) {
+                        Toast.makeText(
+                            this@EhHistoryActivity,
+                            "清空历史失败，请稍后重试",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                    reload()
+                }
             }
             .show()
     }

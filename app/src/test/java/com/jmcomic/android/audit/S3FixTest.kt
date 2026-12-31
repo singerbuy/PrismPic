@@ -58,7 +58,7 @@ class S3FixTest {
             assertEquals("disk must still hold the last successful write", 7,
                 JSONArray(historyFile.readText()).getJSONObject(0).getInt("page"))
 
-            store.clearHistory()
+            assertFalse("clearHistory must report write failure", store.clearHistory())
             assertEquals("clearHistory failure must not report empty history", 1, store.histories().size)
             assertEquals("failed clear must not overwrite disk with []", 1,
                 JSONArray(historyFile.readText()).length())
@@ -66,14 +66,14 @@ class S3FixTest {
             assertTrue(logs.all { it.first == "EhLibrary" && it.second.contains("write ") })
 
             store.writer = { _, _ -> throw IllegalStateException("disk full") }
-            store.clearHistory()
+            assertFalse("thrown write failure must be reported as false", store.clearHistory())
             assertEquals(1, store.histories().size)
             assertTrue("thrown write failure must also be logged",
                 logs.any { it.third?.message?.contains("disk full") == true })
             assertTrue("all write failures must emit observable error logs", logs.size >= 3)
 
             store.writer = originalWriter
-            store.clearHistory()
+            assertTrue("successful clearHistory must report true", store.clearHistory())
             assertTrue(store.histories().isEmpty())
             assertEquals("[]", historyFile.readText())
         } finally {
@@ -109,7 +109,7 @@ class S3FixTest {
             assertEquals("disk must still hold the last successful progress", 11,
                 JSONArray(historyFile.readText()).getJSONObject(0).getInt("page"))
 
-            store.clearHistory()
+            assertFalse("clearHistory must report write failure", store.clearHistory())
             assertEquals("failed clearHistory must not report empty history", 1, store.histories().size)
             assertEquals("disk must still hold history", 1, JSONArray(historyFile.readText()).length())
 
@@ -117,6 +117,7 @@ class S3FixTest {
             val favorite = JmFavoriteEntry(albumId = "a1", title = "Title")
             assertTrue("initial favorite toggle succeeds", store.toggleFavorite(favorite))
             store.writer = { _, _ -> false }
+            assertFalse("clearFavorites must report write failure", store.clearFavorites())
             assertTrue("failed favorite removal must report persisted (unchanged) state",
                 store.toggleFavorite(favorite))
             assertTrue("favorite cache must stay unchanged", store.isFavorite("a1"))
@@ -125,8 +126,8 @@ class S3FixTest {
             assertTrue(logs.all { it.first == "JmLibrary" && it.second.contains("write ") })
 
             store.writer = originalWriter
-            store.clearHistory()
-            store.clearFavorites()
+            assertTrue("successful clearHistory must report true", store.clearHistory())
+            assertTrue("successful clearFavorites must report true", store.clearFavorites())
             assertTrue(store.histories().isEmpty())
             assertFalse(store.isFavorite("a1"))
         } finally {
@@ -258,6 +259,7 @@ class S3FixTest {
             pool.shutdownNow()
         }
         assertTrue("size must stay bounded", matcher.size() <= 8)
+        assertTrue("hot pattern must remain in cache (LRU retention, not recompilation)", matcher.contains(hot))
         assertTrue("hot pattern must remain compiled", matcher.matches(hot, "hot-2.example"))
     }
 
@@ -284,6 +286,20 @@ class S3FixTest {
         assertTrue("escaped prefix matches literal subtree",
             sqlLike(MediaLikePattern.prefix(backslash), "$backslash/003.jpg", escape))
 
+        val escapedMetachars = "Pictures/JMComic/a\\%_b"
+        assertFalse("literal backslash + % + _ must not widen to arbitrary chars",
+            sqlLike(MediaLikePattern.prefix(escapedMetachars), "Pictures/JMComic/aZZZb/001.jpg", escape))
+        assertTrue("literal backslash + % + _ must match its own subtree",
+            sqlLike(MediaLikePattern.prefix(escapedMetachars), "$escapedMetachars/004.jpg", escape))
+
+        // SQLite LIKE is ASCII case-insensitive by default; the exact path fallback
+        // remains conservative (case-sensitive), so a case-variant stored path is
+        // never reused or deleted by mistake.
+        assertTrue("SQLite-like ASCII case-insensitive LIKE accepts case variant",
+            sqlLike(MediaLikePattern.prefix(underscore), "PICTURES/JMCOMIC/ARTIST_A/009.jpg", escape, ignoreCase = true))
+        assertFalse("exact fallback rejects case-variant stored path conservatively",
+            MediaStorePathMatcher.matches(underscore, "Pictures/JMComic/Artist_A/"))
+
         assertTrue("exact fallback still accepts equal relative path",
             MediaStorePathMatcher.matches(underscore, "$underscore/"))
         assertFalse("exact fallback still rejects unrelated stored path",
@@ -291,7 +307,7 @@ class S3FixTest {
     }
 
     /** Minimal SQL LIKE with ESCAPE semantics for verifying escaped prefix arguments. */
-    private fun sqlLike(pattern: String, value: String, escape: Char): Boolean {
+    private fun sqlLike(pattern: String, value: String, escape: Char, ignoreCase: Boolean = false): Boolean {
         data class Token(val ch: Char, val wildcard: Boolean)
         val tokens = ArrayList<Token>(pattern.length)
         var index = 0
@@ -314,6 +330,7 @@ class S3FixTest {
             } else {
                 for (j in 1..value.length) {
                     val matches = if (token.wildcard && token.ch == '_') true
+                    else if (ignoreCase) token.ch.equals(value[j - 1], ignoreCase = true)
                     else token.ch == value[j - 1]
                     if (prev[j - 1] && matches) next[j] = true
                 }

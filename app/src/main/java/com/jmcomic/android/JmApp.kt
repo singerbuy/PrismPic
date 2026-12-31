@@ -37,6 +37,11 @@ class JmApp : Application() {
         }, 5_000)
     }
 
+    override fun onTerminate() {
+        runCatching { container.registry.release() }
+        super.onTerminate()
+    }
+
     fun applyTheme(mode: String) {
         val night = when (mode) {
             "dark" -> AppCompatDelegate.MODE_NIGHT_YES

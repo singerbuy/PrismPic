@@ -15,6 +15,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import org.json.JSONTokener
+import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -35,26 +36,83 @@ internal class HandlerMainQueue(private val handler: Handler) : MainQueue {
     override fun remove(action: Runnable) = handler.removeCallbacks(action)
 }
 
-/** Thread-safe set of callbacks owned by one fetch, cancellable in one step. */
+/**
+ * Thread-safe set of callbacks owned by one fetch, cancellable in one step.
+ *
+ * Registration and [MainQueue.postDelayed] share one lock so [cancelAll] can
+ * never interleave between adding to [scheduled] and scheduling the runnable.
+ * The same lock makes a synchronous [MainQueue] safe: the runnable removes
+ * itself reentrantly before [post] returns, leaving no stale set entry.
+ */
 internal class TrackedCallbacks(private val queue: MainQueue) {
-    private val scheduled = ConcurrentHashMap.newKeySet<Runnable>()
+    private val lock = Any()
+    private val scheduled = LinkedHashSet<Runnable>()
+    private var generation = 0
 
     fun post(delayMs: Long, action: () -> Unit) {
-        lateinit var runnable: Runnable
-        runnable = Runnable {
-            scheduled.remove(runnable)
-            action()
+        synchronized(lock) {
+            val postedGeneration = generation
+            lateinit var runnable: Runnable
+            runnable = Runnable {
+                synchronized(lock) {
+                    // A callback that raced with cancelAll must not execute even if
+                    // the queue could not remove it in time.
+                    if (postedGeneration != generation) return@Runnable
+                    scheduled.remove(runnable)
+                }
+                action()
+            }
+            scheduled.add(runnable)
+            queue.postDelayed(delayMs, runnable)
         }
-        scheduled.add(runnable)
-        queue.postDelayed(delayMs, runnable)
     }
 
     fun cancelAll() {
-        scheduled.forEach(queue::remove)
-        scheduled.clear()
+        synchronized(lock) {
+            generation++
+            scheduled.toList().forEach(queue::remove)
+            scheduled.clear()
+        }
     }
 
-    fun activeCount(): Int = scheduled.size
+    fun activeCount(): Int = synchronized(lock) { scheduled.size }
+}
+
+/** Bounded access-order (LRU) cache of warm per-origin resources with eviction cleanup. */
+internal class WarmOriginPool<T>(
+    private val maxEntries: Int,
+    private val onEvict: (String, T) -> Unit,
+) {
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, T>(maxEntries, 0.75f, true)
+
+    fun getOrCreate(origin: String, create: () -> T): T = synchronized(lock) {
+        entries[origin]?.let { return@synchronized it }
+        val created = create()
+        entries[origin] = created
+        while (entries.size > maxEntries) {
+            val eldest = entries.entries.iterator().next()
+            entries.remove(eldest.key)
+            runCatching { onEvict(eldest.key, eldest.value) }
+        }
+        created
+    }
+
+    fun touch(origin: String) {
+        synchronized(lock) { entries[origin]?.let { entries[origin] = it } }
+    }
+
+    fun contains(origin: String): Boolean = synchronized(lock) { entries.containsKey(origin) }
+
+    fun size(): Int = synchronized(lock) { entries.size }
+
+    fun clear() {
+        synchronized(lock) {
+            val snapshot = entries.toList()
+            entries.clear()
+            snapshot.forEach { (origin, value) -> runCatching { onEvict(origin, value) } }
+        }
+    }
 }
 
 /** Per-origin mutexes: same origin serializes on its warm WebView, others don't block. */
@@ -67,11 +125,23 @@ internal class OriginLocks {
     }
 }
 
+/** RFC 6454 origin key: scheme + host + non-default port (default ports omitted). */
 internal fun originOf(url: String): String? = runCatching {
     val uri = java.net.URI(url)
     val scheme = uri.scheme?.lowercase(Locale.ROOT)
     val host = uri.host?.lowercase(Locale.ROOT)
-    if (scheme != null && host != null) "$scheme://$host/" else null
+    if (scheme != null && host != null) {
+        val defaultPort = when (scheme) {
+            "http" -> 80
+            "https" -> 443
+            else -> -1
+        }
+        val port = uri.port
+        val portPart = if (port > 0 && port != defaultPort) ":$port" else ""
+        "$scheme://$host$portPart/"
+    } else {
+        null
+    }
 }.getOrNull()
 
 /**
@@ -89,10 +159,23 @@ class WebHtmlFetcher private constructor(
 
     constructor(context: Context) : this(context, HandlerMainQueue(Handler(Looper.getMainLooper())))
 
-    /** Reused browser context per origin for JSON API fallbacks. */
-    private val apiWebViews = ConcurrentHashMap<String, WebView>()
+    /** Bounded LRU of reused browser contexts per origin for JSON API fallbacks. */
     private val apiReadyByOrigin = ConcurrentHashMap<String, Boolean>()
+    private val apiWebViews = WarmOriginPool<WebView>(MAX_WARM_WEBVIEWS) { origin, web ->
+        apiReadyByOrigin.remove(origin)
+        onMain {
+            runCatching { web.stopLoading() }
+                .onFailure { logCleanupFailure("stopLoading", it) }
+            runCatching { web.destroy() }
+                .onFailure { logCleanupFailure("destroy", it) }
+        }
+    }
     private val originLocks = OriginLocks()
+
+    /** Destroy warm WebViews when the hosting component is torn down. */
+    fun release() {
+        apiWebViews.clear()
+    }
 
     private fun onMain(action: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -237,9 +320,9 @@ class WebHtmlFetcher private constructor(
                     // Keep one warm WebView per origin: passing Cloudflare once lets
                     // every subsequent API page use JS fetch() directly (~0.3s) instead
                     // of paying for a new WebView + managed challenge on every page.
-                    val view = apiWebViews[origin] ?: createApiWebView().also {
-                        apiWebViews[origin] = it
+                    val view = apiWebViews.getOrCreate(origin) {
                         apiReadyByOrigin[origin] = false
+                        createApiWebView()
                     }
                     val apiReady = apiReadyByOrigin[origin] == true
 
@@ -315,6 +398,7 @@ class WebHtmlFetcher private constructor(
     }
 
     companion object {
+        private const val MAX_WARM_WEBVIEWS = 4
         private val CHALLENGE_MARKERS = listOf(
             "just a moment",
             "cf-challenge",

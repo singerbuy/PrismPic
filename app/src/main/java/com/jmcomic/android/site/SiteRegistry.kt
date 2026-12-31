@@ -94,6 +94,11 @@ class SiteRegistry private constructor(
 
     internal fun snapshot(): Snapshot = snapshot
 
+    /** Destroy warm WebViews owned by this registry's fetcher on host teardown. */
+    fun release() {
+        webFetcher?.release()
+    }
+
     fun reloadRules(): Int {
         val result = ruleLoader!!.load()
         val merged = SiteRuleMerge.merge(
@@ -116,9 +121,15 @@ class SiteRegistry private constructor(
 
     fun get(siteId: String): SiteAdapter? = snapshot.byId[siteId]
 
-    fun require(siteId: String): SiteAdapter =
-        get(siteId) ?: snapshot.adapters.firstOrNull()
-        ?: throw com.jmcomic.android.core.UnsupportedCapabilityException("没有可用的站点")
+    /** Resolve from one snapshot read so lookup and default fallback never mix generations. */
+    fun require(siteId: String): SiteAdapter = requireUsing({ snapshot }, siteId)
+
+    /** JVM test seam: inject the snapshot supplier to assert a single read per call. */
+    internal fun requireUsing(snapshotProvider: () -> Snapshot, siteId: String): SiteAdapter {
+        val snap = snapshotProvider()
+        return snap.byId[siteId] ?: snap.adapters.firstOrNull()
+            ?: throw com.jmcomic.android.core.UnsupportedCapabilityException("没有可用的站点")
+    }
 
     fun defaultSite(): String {
         val configured = settings.site

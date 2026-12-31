@@ -46,12 +46,21 @@ class JmLocalStore internal constructor(
     private val lock = Any()
     private var historyCache: MutableList<JmHistoryEntry>? = null
     private var favoriteCache: MutableList<JmFavoriteEntry>? = null
+    private var lastUpdatedAt = 0L
 
     /** Injectable atomic writer (only accessed while holding [lock]) for write-failure tests. */
     @Volatile
     internal var writer: (File, String) -> Boolean = { target, content ->
         HistoryJsonFiles.writeAtomically(target, content)
     }
+
+    /** Injectable wall clock for monotonic-timestamp tests; defaults to system time. */
+    @Volatile
+    internal var clock: () -> Long = { System.currentTimeMillis() }
+
+    /** Never move a newly written timestamp backwards on system clock rollback. */
+    private fun monotonicUpdatedAt(candidate: Long): Long =
+        maxOf(candidate, lastUpdatedAt + 1, historyEntries().maxOfOrNull { it.updatedAt } ?: 0L)
 
     fun histories(): List<JmHistoryEntry> = synchronized(lock) {
         historyEntries().sortedByDescending { it.updatedAt }
@@ -85,6 +94,7 @@ class JmLocalStore internal constructor(
         }
     }
 
+    /** @param updatedAt explicit delayed-write timestamp, or negative to generate a monotonic now. */
     @JvmOverloads
     fun recordProgress(
         albumId: String,
@@ -95,14 +105,16 @@ class JmLocalStore internal constructor(
         chapterName: String,
         chapterIndex: Int,
         page: Int,
-        updatedAt: Long = System.currentTimeMillis(),
+        updatedAt: Long = -1L,
     ) {
         if (albumId.isBlank() || chapterId.isBlank()) return
         synchronized(lock) {
             val list = historyEntries().toMutableList()
             val existing = list.firstOrNull { it.albumId == albumId }
+            val requested = if (updatedAt < 0L) monotonicUpdatedAt(clock()) else updatedAt
             // A delayed old write must never roll back a newer reading position.
-            if (existing != null && updatedAt < existing.updatedAt) return@synchronized
+            if (existing != null && requested < existing.updatedAt) return@synchronized
+            val at = monotonicUpdatedAt(requested)
             val entry = JmHistoryEntry(
                 albumId = albumId,
                 title = title.ifBlank { existing?.title.orEmpty() },
@@ -112,11 +124,11 @@ class JmLocalStore internal constructor(
                 chapterName = chapterName,
                 chapterIndex = chapterIndex,
                 page = page.coerceAtLeast(0),
-                updatedAt = maxOf(updatedAt, existing?.updatedAt ?: 0L),
+                updatedAt = at,
             )
             list.removeAll { it.albumId == albumId }
             list.add(entry)
-            persistHistory(list)
+            if (persistHistory(list)) lastUpdatedAt = at
         }
     }
 
@@ -127,11 +139,15 @@ class JmLocalStore internal constructor(
         }
     }
 
-    fun clearHistory() {
-        synchronized(lock) {
-            // Commit the memory cache only after "[]" is durable, otherwise the
-            // UI reports an empty history that resurrects after restart.
-            if (writeArray(historyFile, emptyList())) historyCache = mutableListOf()
+    /** @return true only after "[]" is durable and the memory cache was cleared. */
+    fun clearHistory(): Boolean = synchronized(lock) {
+        // Commit the memory cache only after "[]" is durable, otherwise the
+        // UI reports an empty history that resurrects after restart.
+        if (writeArray(historyFile, emptyList())) {
+            historyCache = mutableListOf()
+            true
+        } else {
+            false
         }
     }
 
@@ -192,9 +208,13 @@ class JmLocalStore internal constructor(
         }
     }
 
-    fun clearFavorites() {
-        synchronized(lock) {
-            if (writeArray(favoriteFile, emptyList())) favoriteCache = mutableListOf()
+    /** @return true only after "[]" is durable and the memory cache was cleared. */
+    fun clearFavorites(): Boolean = synchronized(lock) {
+        if (writeArray(favoriteFile, emptyList())) {
+            favoriteCache = mutableListOf()
+            true
+        } else {
+            false
         }
     }
 
