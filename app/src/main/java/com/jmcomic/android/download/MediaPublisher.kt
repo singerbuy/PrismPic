@@ -159,13 +159,12 @@ class MediaPublisher(private val context: Context) {
         val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.RELATIVE_PATH)
         // Narrow by folder first: a DISPLAY_NAME-only query scans every image in
         // the collection. LIKE covers stored paths with or without a trailing slash.
-        val selection = "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
-            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+        val selection = "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " + MediaLikePattern.SELECTION
         return context.contentResolver.query(
             collection,
             projection,
             selection,
-            arrayOf(fileName, "$relativePath%"),
+            arrayOf(fileName, MediaLikePattern.prefix(relativePath)),
             null,
         )?.use { cursor ->
             val idColumn = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
@@ -209,4 +208,13 @@ class MediaPublisher(private val context: Context) {
     companion object {
         fun mediaStoreAvailable(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
     }
+}
+
+/** Escaped SQL LIKE prefix so folder names containing `_`, `%` or `\` never widen the scan. */
+internal object MediaLikePattern {
+    val ESCAPE = "\\"
+    val SELECTION = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'"
+
+    fun prefix(relativePath: String): String =
+        relativePath.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 }

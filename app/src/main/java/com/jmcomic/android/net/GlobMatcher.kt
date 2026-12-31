@@ -9,11 +9,18 @@ import java.util.concurrent.ConcurrentHashMap
 class GlobMatcher(private val maxEntries: Int = 128) {
 
     private val cache = ConcurrentHashMap<String, Regex>()
+    private val compileLock = Any()
 
     fun matches(pattern: String, value: String): Boolean {
-        val regex = cache[pattern] ?: build(pattern).also { compiled ->
-            if (cache.size >= maxEntries) cache.clear()
-            cache[pattern] = compiled
+        val regex = cache[pattern] ?: synchronized(compileLock) {
+            // Serialize compile + eviction so a concurrent compilation is never
+            // wiped by another thread's capacity eviction.
+            cache[pattern] ?: build(pattern).also { compiled ->
+                if (cache.size >= maxEntries) {
+                    cache.keys.firstOrNull { it != pattern }?.let(cache::remove)
+                }
+                cache[pattern] = compiled
+            }
         }
         return regex.matches(value)
     }

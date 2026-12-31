@@ -47,6 +47,12 @@ class JmLocalStore internal constructor(
     private var historyCache: MutableList<JmHistoryEntry>? = null
     private var favoriteCache: MutableList<JmFavoriteEntry>? = null
 
+    /** Injectable atomic writer (only accessed while holding [lock]) for write-failure tests. */
+    @Volatile
+    internal var writer: (File, String) -> Boolean = { target, content ->
+        HistoryJsonFiles.writeAtomically(target, content)
+    }
+
     fun histories(): List<JmHistoryEntry> = synchronized(lock) {
         historyEntries().sortedByDescending { it.updatedAt }
     }
@@ -59,7 +65,7 @@ class JmLocalStore internal constructor(
     fun recordAlbumMetadata(albumId: String, title: String, author: String, coverUrl: String) {
         if (albumId.isBlank()) return
         synchronized(lock) {
-            val list = historyEntries()
+            val list = historyEntries().toMutableList()
             val index = list.indexOfFirst { it.albumId == albumId }
             if (index >= 0) {
                 val current = list[index]
@@ -93,7 +99,7 @@ class JmLocalStore internal constructor(
     ) {
         if (albumId.isBlank() || chapterId.isBlank()) return
         synchronized(lock) {
-            val list = historyEntries()
+            val list = historyEntries().toMutableList()
             val existing = list.firstOrNull { it.albumId == albumId }
             // A delayed old write must never roll back a newer reading position.
             if (existing != null && updatedAt < existing.updatedAt) return@synchronized
@@ -116,15 +122,16 @@ class JmLocalStore internal constructor(
 
     fun removeHistory(albumId: String) {
         synchronized(lock) {
-            val list = historyEntries()
+            val list = historyEntries().toMutableList()
             if (list.removeAll { it.albumId == albumId }) persistHistory(list)
         }
     }
 
     fun clearHistory() {
         synchronized(lock) {
-            historyCache = mutableListOf()
-            writeArray(historyFile, emptyList())
+            // Commit the memory cache only after "[]" is durable, otherwise the
+            // UI reports an empty history that resurrects after restart.
+            if (writeArray(historyFile, emptyList())) historyCache = mutableListOf()
         }
     }
 
@@ -132,7 +139,7 @@ class JmLocalStore internal constructor(
     fun mergeAccountHistory(entries: List<JmHistoryEntry>) {
         if (entries.isEmpty()) return
         synchronized(lock) {
-            val list = historyEntries()
+            val list = historyEntries().toMutableList()
             var changed = false
             entries.forEach { remote ->
                 if (remote.albumId.isBlank()) return@forEach
@@ -165,7 +172,7 @@ class JmLocalStore internal constructor(
     fun toggleFavorite(entry: JmFavoriteEntry): Boolean {
         if (entry.albumId.isBlank()) return false
         return synchronized(lock) {
-            val list = favoriteEntries()
+            val list = favoriteEntries().toMutableList()
             val existing = list.indexOfFirst { it.albumId == entry.albumId }
             val added = if (existing >= 0) {
                 list.removeAt(existing)
@@ -174,22 +181,20 @@ class JmLocalStore internal constructor(
                 list.add(entry.copy(addedAt = System.currentTimeMillis()))
                 true
             }
-            persistFavorites(list)
-            added
+            if (persistFavorites(list)) added else !added
         }
     }
 
     fun removeFavorite(albumId: String) {
         synchronized(lock) {
-            val list = favoriteEntries()
+            val list = favoriteEntries().toMutableList()
             if (list.removeAll { it.albumId == albumId }) persistFavorites(list)
         }
     }
 
     fun clearFavorites() {
         synchronized(lock) {
-            favoriteCache = mutableListOf()
-            writeArray(favoriteFile, emptyList())
+            if (writeArray(favoriteFile, emptyList())) favoriteCache = mutableListOf()
         }
     }
 
@@ -207,16 +212,18 @@ class JmLocalStore internal constructor(
         return loaded
     }
 
-    private fun persistHistory(list: List<JmHistoryEntry>) {
+    private fun persistHistory(list: List<JmHistoryEntry>): Boolean {
         val trimmed = list.sortedByDescending { it.updatedAt }.take(MAX_HISTORY).toMutableList()
+        if (!writeArray(historyFile, trimmed)) return false
         historyCache = trimmed
-        writeArray(historyFile, trimmed)
+        return true
     }
 
-    private fun persistFavorites(list: List<JmFavoriteEntry>) {
+    private fun persistFavorites(list: List<JmFavoriteEntry>): Boolean {
         val sorted = list.sortedByDescending { it.addedAt }.toMutableList()
+        if (!writeArray(favoriteFile, sorted)) return false
         favoriteCache = sorted
-        writeArray(favoriteFile, sorted)
+        return true
     }
 
     private fun readArray(file: File): List<JSONObject> {
@@ -228,20 +235,30 @@ class JmLocalStore internal constructor(
             .getOrDefault(emptyList())
     }
 
-    private fun writeArray(file: File, entries: List<Any>) {
-        runCatching {
-            val array = JSONArray()
-            entries.forEach { entry ->
-                array.put(
-                    when (entry) {
-                        is JmHistoryEntry -> historyJson(entry)
-                        is JmFavoriteEntry -> favoriteJson(entry)
-                        else -> JSONObject()
-                    },
-                )
-            }
-            HistoryJsonFiles.writeAtomically(file, array.toString())
-        }.onFailure { Logx.w("JmLibrary", "write ${file.name} failed: ${it.message}", it) }
+    private fun writeArray(file: File, entries: List<Any>): Boolean {
+        val array = JSONArray()
+        entries.forEach { entry ->
+            array.put(
+                when (entry) {
+                    is JmHistoryEntry -> historyJson(entry)
+                    is JmFavoriteEntry -> favoriteJson(entry)
+                    else -> JSONObject()
+                },
+            )
+        }
+        val ok = try {
+            writer(file, array.toString())
+        } catch (error: Exception) {
+            logError("write ${file.name} failed", error)
+            return false
+        }
+        if (!ok) logError("write ${file.name} failed: atomic writer returned false", null)
+        return ok
+    }
+
+    private fun logError(message: String, error: Throwable?) {
+        runCatching { errorLogger("JmLibrary", message, error) }
+            .onFailure { System.err.println("JM/JmLibrary $message: $error") }
     }
 
     private fun historyJson(entry: JmHistoryEntry) = JSONObject().apply {
@@ -294,5 +311,12 @@ class JmLocalStore internal constructor(
 
     companion object {
         private const val MAX_HISTORY = 200
+
+        /** Injectable error log seam for tests; defaults to [Logx.e]. */
+        @Volatile
+        internal var errorLogger: (String, String, Throwable?) -> Unit = { tag, message, error ->
+            runCatching { Logx.e(tag, message, error) }
+                .onFailure { System.err.println("JM/$tag $message: $error") }
+        }
     }
 }

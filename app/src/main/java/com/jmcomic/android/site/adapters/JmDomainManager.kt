@@ -59,9 +59,11 @@ object JmDomainManager {
         "18comic-palworld.club",
     )
 
-    private class HostCache {
-        @Volatile var raw: String? = null
-        @Volatile var parsed: List<String> = emptyList()
+    internal data class HostSnapshot(val raw: String?, val parsed: List<String>)
+
+    /** Single volatile immutable snapshot prevents torn raw/parsed reads. */
+    internal class HostCache {
+        @Volatile var snapshot: HostSnapshot = HostSnapshot(null, emptyList())
     }
 
     private val apiCache = HostCache()
@@ -75,11 +77,11 @@ object JmDomainManager {
     fun parseHosts(raw: String, fallback: List<String>): List<String> =
         raw.split(',').map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { fallback }
 
-    private fun cached(cache: HostCache, raw: String, fallback: List<String>): List<String> {
-        if (cache.raw == raw) return cache.parsed
+    internal fun cached(cache: HostCache, raw: String, fallback: List<String>): List<String> {
+        val current = cache.snapshot
+        if (current.raw == raw) return current.parsed
         val parsed = parseHosts(raw, fallback)
-        cache.raw = raw
-        cache.parsed = parsed
+        cache.snapshot = HostSnapshot(raw, parsed)
         return parsed
     }
 

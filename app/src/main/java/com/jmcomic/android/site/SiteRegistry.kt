@@ -65,9 +65,14 @@ class SiteRegistry private constructor(
     } else {
         null
     }
-    private var current: List<SiteAdapter> = emptyList()
-    /** Id index rebuilt with [current]; image header lookups hit it per request. */
-    private var byId: Map<String, SiteAdapter> = emptyMap()
+    /** [adapters] and the id index are published together as one immutable snapshot. */
+    internal data class Snapshot(
+        val adapters: List<SiteAdapter>,
+        val byId: Map<String, SiteAdapter>,
+    )
+
+    @Volatile
+    private var snapshot: Snapshot = Snapshot(emptyList(), emptyMap())
 
     val ruleErrors = MutableStateFlow<List<String>>(emptyList())
     val ruleCount = MutableStateFlow(0)
@@ -76,10 +81,18 @@ class SiteRegistry private constructor(
         if (ruleLoader != null) {
             reloadRules()
         } else {
-            current = builtins
-            byId = current.associateBy { it.id }
+            publish(builtins)
         }
     }
+
+    private fun publish(adapters: List<SiteAdapter>) {
+        snapshot = Snapshot(adapters, adapters.associateBy { it.id })
+    }
+
+    /** JVM test seam for concurrent snapshot publication. */
+    internal fun publishAdapters(adapters: List<SiteAdapter>) = publish(adapters)
+
+    internal fun snapshot(): Snapshot = snapshot
 
     fun reloadRules(): Int {
         val result = ruleLoader!!.load()
@@ -91,32 +104,33 @@ class SiteRegistry private constructor(
             ruleOverride = { it.overrideBuiltin },
             loadErrors = result.errors,
         )
-        current = merged.adapters.filter { allowed(it.id) }
-        byId = current.associateBy { it.id }
+        val adapters = merged.adapters.filter { allowed(it.id) }
+        publish(adapters)
         ruleCount.value = result.adapters.size
         ruleErrors.value = merged.errors
-        Logx.i("Registry", "loaded ${current.size} sites (${result.adapters.size} rules)")
-        return current.size
+        Logx.i("Registry", "loaded ${adapters.size} sites (${result.adapters.size} rules)")
+        return adapters.size
     }
 
-    fun sites(): List<SiteAdapter> = current
+    fun sites(): List<SiteAdapter> = snapshot.adapters
 
-    fun get(siteId: String): SiteAdapter? = byId[siteId]
+    fun get(siteId: String): SiteAdapter? = snapshot.byId[siteId]
 
     fun require(siteId: String): SiteAdapter =
-        get(siteId) ?: current.firstOrNull()
+        get(siteId) ?: snapshot.adapters.firstOrNull()
         ?: throw com.jmcomic.android.core.UnsupportedCapabilityException("没有可用的站点")
 
     fun defaultSite(): String {
         val configured = settings.site
-        if (byId.containsKey(configured)) return configured
-        return current.firstOrNull()?.id ?: "yande"
+        val snap = snapshot
+        if (snap.byId.containsKey(configured)) return configured
+        return snap.adapters.firstOrNull()?.id ?: "yande"
     }
 
     fun mediaHeaders(siteId: String): Map<String, String> =
         get(siteId)?.mediaHeaders().orEmpty()
 
-    fun adapters(): List<SiteAdapter> = current
+    fun adapters(): List<SiteAdapter> = snapshot.adapters
 
     private fun allowed(siteId: String): Boolean {
         val mode = settings.siteMode.lowercase()

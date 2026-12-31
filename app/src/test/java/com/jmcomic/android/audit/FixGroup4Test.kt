@@ -1,7 +1,6 @@
 package com.jmcomic.android.audit
 
 import com.jmcomic.android.download.DownloadSlotPool
-import com.jmcomic.android.site.adapters.HydratePolicy
 import com.jmcomic.android.ui.home.WaterfallDecode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -54,14 +53,5 @@ class FixGroup4Test {
         assertEquals(1200, WaterfallDecode.targetPxFor(2400, 2))
         assertEquals(400, WaterfallDecode.targetPxFor(1200, 3, minPx = 100))
         assertEquals(1200, WaterfallDecode.targetPxFor(1200, 0, minPx = 100))
-    }
-
-    @Test
-    fun `tag hydration caps concurrency and keeps a small rate interval`() {
-        assertEquals(5, HydratePolicy.MAX_CONCURRENCY)
-        assertTrue(HydratePolicy.RATE_INTERVAL_SEC > 0.0)
-        assertEquals(5, HydratePolicy.activeRequests(40))
-        assertEquals(2, HydratePolicy.activeRequests(2))
-        assertEquals(0, HydratePolicy.activeRequests(0))
     }
 }

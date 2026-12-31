@@ -27,6 +27,12 @@ class EhLocalStore internal constructor(
     private var favoriteCache: MutableList<Entry>? = null
     private var historyCache: MutableList<History>? = null
 
+    /** Injectable atomic writer (only accessed while holding [lock]) for write-failure tests. */
+    @Volatile
+    internal var writer: (File, String) -> Boolean = { target, content ->
+        HistoryJsonFiles.writeAtomically(target, content)
+    }
+
     data class Entry(
         val id: String,
         val title: String,
@@ -90,26 +96,37 @@ class EhLocalStore internal constructor(
 
     fun removeHistory(id: String) {
         synchronized(lock) {
-            val entries = historyEntries()
+            val entries = historyEntries().toMutableList()
             if (entries.removeAll { it.post.id == id }) persistHistory(entries)
         }
     }
 
     fun clearHistory() {
         synchronized(lock) {
-            historyCache = mutableListOf()
-            try {
-                HistoryJsonFiles.writeAtomically(historyFile, "[]")
-            } catch (error: Exception) {
-                Logx.e("EhLibrary", "clear ${historyFile.name} failed", error)
-                throw error
-            }
+            // Commit the memory cache only after "[]" is durable, otherwise the
+            // UI reports an empty history that resurrects after restart.
+            if (persist(historyFile, "[]")) historyCache = mutableListOf()
         }
     }
 
-    private fun persistHistory(entries: List<History>) {
+    private fun persist(target: File, content: String): Boolean {
+        val ok = try {
+            writer(target, content)
+        } catch (error: Exception) {
+            logError("write ${target.name} failed", error)
+            return false
+        }
+        if (!ok) logError("write ${target.name} failed: atomic writer returned false", null)
+        return ok
+    }
+
+    private fun logError(message: String, error: Throwable?) {
+        runCatching { errorLogger("EhLibrary", message, error) }
+            .onFailure { System.err.println("JM/EhLibrary $message: $error") }
+    }
+
+    private fun persistHistory(entries: List<History>): Boolean {
         val kept = entries.take(50).toMutableList()
-        historyCache = kept
         val array = JSONArray()
         kept.forEach { h ->
             array.put(
@@ -125,12 +142,9 @@ class EhLocalStore internal constructor(
                     .put("updated_at", h.updatedAt),
             )
         }
-        try {
-            HistoryJsonFiles.writeAtomically(historyFile, array.toString())
-        } catch (error: Exception) {
-            Logx.e("EhLibrary", "write ${historyFile.name} failed", error)
-            throw error
-        }
+        if (!persist(historyFile, array.toString())) return false
+        historyCache = kept
+        return true
     }
 
     private fun historyEntries(): MutableList<History> {
@@ -167,25 +181,25 @@ class EhLocalStore internal constructor(
 
     fun toggle(post: Post): Boolean {
         synchronized(lock) {
-            val entries = favoriteEntries()
+            val entries = favoriteEntries().toMutableList()
             val existing = entries.indexOfFirst { it.id == post.id }
-            if (existing >= 0) {
+            val added = if (existing >= 0) {
                 entries.removeAt(existing)
-                persistFavorites(entries)
-                return false
+                false
+            } else {
+                entries.add(
+                    Entry(
+                        id = post.id,
+                        title = post.title,
+                        author = post.author,
+                        coverUrl = post.previewUrl,
+                        pageUrl = post.pageUrl,
+                        pages = post.itemCount,
+                    ),
+                )
+                true
             }
-            entries.add(
-                Entry(
-                    id = post.id,
-                    title = post.title,
-                    author = post.author,
-                    coverUrl = post.previewUrl,
-                    pageUrl = post.pageUrl,
-                    pages = post.itemCount,
-                ),
-            )
-            persistFavorites(entries)
-            return true
+            return if (persistFavorites(entries)) added else !added
         }
     }
 
@@ -207,10 +221,11 @@ class EhLocalStore internal constructor(
         return loaded
     }
 
-    private fun persistFavorites(entries: List<Entry>) {
+    private fun persistFavorites(entries: List<Entry>): Boolean {
         val kept = entries.sortedByDescending { it.addedAt }.toMutableList()
+        if (!write(kept)) return false
         favoriteCache = kept
-        write(kept)
+        return true
     }
 
     private fun read(): List<JSONObject> {
@@ -222,7 +237,7 @@ class EhLocalStore internal constructor(
             .getOrDefault(emptyList())
     }
 
-    private fun write(entries: List<Entry>) {
+    private fun write(entries: List<Entry>): Boolean {
         val array = JSONArray()
         entries.forEach { e ->
             array.put(
@@ -236,11 +251,15 @@ class EhLocalStore internal constructor(
                     .put("added_at", e.addedAt),
             )
         }
-        try {
-            HistoryJsonFiles.writeAtomically(file, array.toString())
-        } catch (error: Exception) {
-            Logx.e("EhLibrary", "write ${file.name} failed", error)
-            throw error
+        return persist(file, array.toString())
+    }
+
+    companion object {
+        /** Injectable error log seam for tests; defaults to [Logx.e]. */
+        @Volatile
+        internal var errorLogger: (String, String, Throwable?) -> Unit = { tag, message, error ->
+            runCatching { Logx.e(tag, message, error) }
+                .onFailure { System.err.println("JM/$tag $message: $error") }
         }
     }
 }
