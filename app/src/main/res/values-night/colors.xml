@@ -15,7 +15,9 @@
     <color name="text_primary">#F7EDE4</color>
     <color name="text_secondary">#D3B9A7</color>
     <color name="text_tertiary">#A88A77</color>
-    <color name="text_on_accent">#FFFFFF</color>
+    <!-- Dark accent stays bright; dark ink on it reaches 8.34:1 (white was 2.21:1). -->
+    <color name="text_on_accent">#1A120D</color>
+    <color name="text_on_accent_soft">#F7EDE4</color>
 
     <color name="rating_safe">#74C79D</color>
     <color name="rating_questionable">#E5B05A</color>

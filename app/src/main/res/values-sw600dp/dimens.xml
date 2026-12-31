@@ -6,6 +6,11 @@
     <dimen name="grid_spacing">8dp</dimen>
     <dimen name="grid_cell_corner">12dp</dimen>
 
+    <dimen name="detail_hero_height">310dp</dimen>
+    <dimen name="detail_cover_width">124dp</dimen>
+    <dimen name="detail_cover_height">176dp</dimen>
+    <dimen name="detail_text_margin">160dp</dimen>
+
     <dimen name="home_target_cell">440dp</dimen>
     <dimen name="home_cover_width">128dp</dimen>
     <dimen name="home_cover_height">170dp</dimen>

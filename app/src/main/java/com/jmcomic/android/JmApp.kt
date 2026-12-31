@@ -4,6 +4,8 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.appcompat.app.AppCompatDelegate
 import com.jmcomic.android.core.GlobalTagTranslator
 import com.jmcomic.android.core.Logx
@@ -24,10 +26,12 @@ class JmApp : Application() {
         // rate gate for >10s and delay the first JM list request. Domain
         // selection is now learned lazily from the first successful API call;
         // users can still run a full test in Settings -> JM domain test.
-        Thread {
-            runCatching { GlobalTagTranslator.init(this) }
-            runCatching { container.images.trimDisk() }
-        }.start()
+        Thread { runCatching { GlobalTagTranslator.init(this) } }.start()
+        // Disk trimming walks the whole thumbnail cache; defer it so it never
+        // competes with first-screen thumbnail reads and JSON decoding.
+        Handler(Looper.getMainLooper()).postDelayed({
+            Thread { runCatching { container.images.trimDisk() } }.start()
+        }, 5_000)
     }
 
     fun applyTheme(mode: String) {

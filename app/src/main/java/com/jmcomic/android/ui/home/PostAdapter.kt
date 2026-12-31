@@ -50,7 +50,7 @@ class PostAdapter(
         fun bind(post: Post) {
             boundKey = post.key
             binding.title.text = post.displayTitle
-            binding.cover.setImageDrawable(null)
+            if (binding.cover.drawable != null) binding.cover.setImageDrawable(null)
 
             val siteName = siteNames[post.site] ?: post.site
             val meta = buildList {
@@ -135,10 +135,14 @@ class PostAdapter(
                 ext = post.ext,
                 kind = coverKind,
             )
+            // coverWidth is in pixels (~312px on a 3x 104dp card); a 2x
+            // supersample selects the 720px bucket instead of 1080px, cutting
+            // the decoded/disk-cached bitmap ceiling by ~2.25x while staying
+            // more than 2x sharper than the displayed card.
             images.loadThumb(
                 siteId = post.site,
                 item = item,
-                targetPx = coverWidth * 3,
+                targetPx = coverWidth * 2,
                 isActive = {
                     boundKey == post.key
                 },

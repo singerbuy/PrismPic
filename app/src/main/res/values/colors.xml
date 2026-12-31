@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="accent">#E8843C</color>
-    <color name="accent_dark">#CC7435</color>
+    <!-- Accent meets WCAG AA for white button text (4.79:1) and link text (4.62:1). -->
+    <color name="accent">#B85618</color>
+    <color name="accent_dark">#9E4713</color>
     <color name="accent_soft">#FFF3EA</color>
-    <color name="accent_second">#F0A060</color>
+    <color name="accent_second">#E8843C</color>
 
     <color name="bg">#FFFAF6</color>
     <color name="bg_elevated">#FFFDFB</color>
@@ -14,14 +15,20 @@
 
     <color name="text_primary">#3A261D</color>
     <color name="text_secondary">#8C6B5A</color>
-    <color name="text_tertiary">#A28571</color>
+    <color name="text_tertiary">#86614C</color>
     <color name="text_on_accent">#FFFFFF</color>
+    <color name="text_on_accent_soft">#3A261D</color>
 
-    <color name="rating_safe">#4F9A73</color>
-    <color name="rating_questionable">#C98A1E</color>
-    <color name="rating_explicit">#D9534F</color>
-    <color name="success">#4F9A73</color>
-    <color name="danger">#D9534F</color>
+    <color name="rating_safe">#3B7E5C</color>
+    <color name="rating_questionable">#946212</color>
+    <color name="rating_explicit">#B8413D</color>
+    <color name="success">#3B7E5C</color>
+    <color name="danger">#B8413D</color>
+
+    <!-- Semantic scrims for dark hero/backdrop surfaces, shared by both themes. -->
+    <color name="scrim_hero">#66000000</color>
+    <color name="scrim_strong">#B3000000</color>
+    <color name="text_on_hero">#D9FFFFFF</color>
 
     <color name="viewer_bg">#000000</color>
     <color name="viewer_scrim">#99000000</color>

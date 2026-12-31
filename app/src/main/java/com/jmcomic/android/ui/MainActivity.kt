@@ -45,6 +45,7 @@ import com.jmcomic.android.site.adapters.JmChapter
 import com.jmcomic.android.ui.viewer.ViewerFragment
 import com.jmcomic.android.ui.viewer.SinglePostViewerFragment
 import com.jmcomic.android.ui.viewer.SinglePostViewerViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -91,7 +92,8 @@ class MainActivity : AppCompatActivity() {
         binding.bottomNav.getTabAt(currentTab)?.select()
         binding.bottomNav.applyBottomInset()
         supportFragmentManager.addOnBackStackChangedListener {
-            updateBottomNav(supportFragmentManager.findFragmentById(R.id.fragment_container))
+            val top = supportFragmentManager.findFragmentById(R.id.fragment_container)
+            updateBottomNav(top)
         }
         supportFragmentManager.registerFragmentLifecycleCallbacks(
             object : FragmentManager.FragmentLifecycleCallbacks() {
@@ -111,6 +113,8 @@ class MainActivity : AppCompatActivity() {
     private fun autoUpdateCheck() {
         if (!container.settings.prismDisclaimerAccepted) return
         lifecycleScope.launch {
+            // Never compete with the first gallery request for bandwidth.
+            delay(4_000)
             runCatching { UpdateChecker.autoCheck(this@MainActivity) }
         }
     }
@@ -537,7 +541,17 @@ class MainActivity : AppCompatActivity() {
         ) {
             return
         }
-        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        lifecycleScope.launch {
+            delay(3_000)
+            // On a fresh install the disclaimer dialog owns the first screen;
+            // defer the system permission prompt to a later launch instead of
+            // stacking it over the first gallery load.
+            if (container.settings.prismDisclaimerAccepted &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            ) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 
     companion object {

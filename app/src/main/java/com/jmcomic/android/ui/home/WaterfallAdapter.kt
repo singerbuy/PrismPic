@@ -88,7 +88,7 @@ class WaterfallAdapter(
                     // portrait thumbnail.
                     if (bitmap != null && bitmap.height > 0) {
                         val actual = (bitmap.width.toFloat() / bitmap.height).coerceIn(0.28f, 2.6f)
-                        if (kotlin.math.abs(actual - binding.root.aspectRatio) > 0.02f) {
+                        if (kotlin.math.abs(actual - binding.root.aspectRatio) > 0.06f) {
                             binding.root.post {
                                 if (boundKey == post.key) binding.root.aspectRatio = actual
                             }

@@ -58,7 +58,8 @@ class GalleryRepository(
             }
             // In-memory cache dies with the process; disk cache lets a restarted
             // app paint the home grid immediately instead of waiting on the API.
-            val disk = diskCache?.read(key)
+            // File IO + JSON parsing must never run on the main thread.
+            val disk = withContext(Dispatchers.IO) { diskCache?.read(key) }
             if (disk != null) {
                 val maxAge = if (siteId == "jm" && query.page <= 2) {
                     JM_DISK_TTL_MS
@@ -84,12 +85,12 @@ class GalleryRepository(
             }
         }
         val adapter = registry.get(siteId) ?: throw UnsupportedCapabilityException("站点不存在：$siteId")
-        val page = withContext(Dispatchers.IO) {
-            if (mode == "popular") adapter.popular(query) else adapter.search(query)
+        return withContext(Dispatchers.IO) {
+            val page = if (mode == "popular") adapter.popular(query) else adapter.search(query)
+            pageCache.put(key, Entry(System.currentTimeMillis(), page))
+            diskCache?.write(key, page)
+            page
         }
-        pageCache.put(key, Entry(System.currentTimeMillis(), page))
-        diskCache?.write(key, page)
-        return page
     }
 
     /**

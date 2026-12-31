@@ -190,11 +190,11 @@ open class HomeFragment : Fragment() {
         buildJmQuickChips()
 
         if (jmModule) {
-            viewModel.selectSite("jm")
+            viewModel.bootstrap("jm")
             binding.siteScroll.visibility = View.GONE
             binding.toolbar.title = getString(R.string.tab_jm)
         } else if (ehModule) {
-            viewModel.selectSite("eh")
+            viewModel.bootstrap("eh")
             binding.siteScroll.visibility = View.GONE
             binding.toolbar.title = getString(R.string.tab_eh)
         } else {
@@ -251,7 +251,6 @@ open class HomeFragment : Fragment() {
         binding.chipMode.setOnClickListener { viewModel.togglePopular() }
         binding.chipRating.setOnClickListener { viewModel.toggleRating() }
         binding.chipPeriod.setOnClickListener { showPeriodMenu() }
-        binding.chipJmFilter.setOnClickListener { showJmFilterDialog() }
         binding.chipJmType.setOnClickListener { showJmTypeDialog() }
         binding.chipJmTag.setOnClickListener { showJmTagDialog() }
         binding.jmMenuButton.setOnClickListener { showJmMenu() }
@@ -301,8 +300,16 @@ open class HomeFragment : Fragment() {
         viewModel.onResumeSettingsChanged()
     }
 
+    private fun setVisible(view: View, visible: Boolean) {
+        val target = if (visible) View.VISIBLE else View.GONE
+        if (view.visibility != target) view.visibility = target
+    }
+
+    private fun setText(view: TextView, value: String) {
+        if (view.text.toString() != value) view.text = value
+    }
+
     private fun render(state: HomeUiState) {
-        updateJmAccountMenu()
         if (useListLayout(state.siteId) != isJmList) setupList(state.siteId)
         val current = adapter
         when (current) {
@@ -311,60 +318,75 @@ open class HomeFragment : Fragment() {
             is WaterfallAdapter -> current.submitList(state.posts) { restoreScrollIfNeeded(state) }
             else -> Unit
         }
-        binding.countLabel.text = state.countLabel
-        binding.progress.visibility = if (state.loading && state.posts.isEmpty()) View.VISIBLE else View.GONE
+        setText(binding.countLabel, state.countLabel)
+        setVisible(binding.progress, state.loading && state.posts.isEmpty())
         binding.refresh.isRefreshing = state.loading && state.posts.isNotEmpty()
 
         val empty = !state.loading && state.posts.isEmpty()
-        binding.emptyView.visibility = if (empty) View.VISIBLE else View.GONE
+        setVisible(binding.emptyView, empty)
         if (empty) {
-            binding.emptyTitle.text = if (state.error != null) "加载失败" else getString(R.string.empty_posts)
+            setText(
+                binding.emptyTitle,
+                if (state.error != null) "加载失败" else getString(R.string.empty_posts),
+            )
             val hint = state.error ?: getString(R.string.empty_posts_hint)
-            binding.emptyHint.text = if (state.suggestProxy && state.error != null) {
-                "$hint\n${getString(R.string.proxy_retry_hint)}"
-            } else {
-                hint
-            }
-            binding.emptyRetry.visibility = if (state.error != null) View.VISIBLE else View.GONE
-            binding.emptyProxy.visibility = if (state.suggestProxy) View.VISIBLE else View.GONE
+            setText(
+                binding.emptyHint,
+                if (state.suggestProxy && state.error != null) {
+                    "$hint\n${getString(R.string.proxy_retry_hint)}"
+                } else {
+                    hint
+                },
+            )
+            setVisible(binding.emptyRetry, state.error != null)
+            setVisible(binding.emptyProxy, state.suggestProxy)
         }
 
         val error = state.error
-        binding.banner.visibility = if (error != null && state.posts.isNotEmpty()) View.VISIBLE else View.GONE
-        binding.bannerText.text = if (state.suggestProxy) {
-            "$error · ${getString(R.string.proxy_retry_hint)}"
-        } else {
-            error
-        }
-        binding.bannerAction.text = when {
-            state.challengeUrl != null -> getString(R.string.open_web)
-            state.suggestProxy -> getString(R.string.proxy_settings)
-            else -> getString(R.string.retry)
-        }
+        setVisible(binding.banner, error != null && state.posts.isNotEmpty())
+        setText(
+            binding.bannerText,
+            if (state.suggestProxy) "$error · ${getString(R.string.proxy_retry_hint)}" else error.orEmpty(),
+        )
+        setText(
+            binding.bannerAction,
+            when {
+                state.challengeUrl != null -> getString(R.string.open_web)
+                state.suggestProxy -> getString(R.string.proxy_settings)
+                else -> getString(R.string.retry)
+            },
+        )
 
-        binding.chipMode.text = when (state.mode) {
-            "popular" -> getString(R.string.mode_popular)
-            "search" -> getString(R.string.mode_search)
-            else -> getString(R.string.mode_latest)
-        }
-        binding.chipRating.text = if (state.rating == "safe") getString(R.string.rating_safe) else getString(R.string.all)
+        setText(
+            binding.chipMode,
+            when (state.mode) {
+                "popular" -> getString(R.string.mode_popular)
+                "search" -> getString(R.string.mode_search)
+                else -> getString(R.string.mode_latest)
+            },
+        )
+        setText(
+            binding.chipRating,
+            if (state.rating == "safe") getString(R.string.rating_safe) else getString(R.string.all),
+        )
         val jm = state.siteId == "jm"
         val hideLegacyFilters = jm || state.siteId == "eh"
-        binding.chipMode.visibility = if (hideLegacyFilters) View.GONE else View.VISIBLE
-        binding.chipRating.visibility = if (hideLegacyFilters) View.GONE else View.VISIBLE
-        binding.chipPeriod.visibility =
-            if (!hideLegacyFilters && state.mode == "popular") View.VISIBLE else View.GONE
-        binding.chipPeriod.text = PERIOD_LABELS[state.period] ?: getString(R.string.period_week)
-        binding.chipJmFilter.visibility = View.GONE
-        binding.chipJmType.visibility = if (jm) View.VISIBLE else View.GONE
-        binding.chipJmTag.visibility = if (jm) View.VISIBLE else View.GONE
-        binding.chipJmType.text =
+        setVisible(binding.chipMode, !hideLegacyFilters)
+        setVisible(binding.chipRating, !hideLegacyFilters)
+        setVisible(binding.chipPeriod, !hideLegacyFilters && state.mode == "popular")
+        setText(binding.chipPeriod, PERIOD_LABELS[state.period] ?: getString(R.string.period_week))
+        setVisible(binding.chipJmType, jm)
+        setVisible(binding.chipJmTag, jm)
+        setText(
+            binding.chipJmType,
             if (state.jmCategoryName.isNotBlank()) {
                 getString(R.string.jm_filter_type_label, state.jmCategoryName)
             } else {
                 getString(R.string.jm_filter_type)
-            }
-        binding.chipJmTag.text =
+            },
+        )
+        setText(
+            binding.chipJmTag,
             if (state.jmTag.isNotBlank()) {
                 getString(
                     R.string.jm_filter_tag_label,
@@ -373,11 +395,13 @@ open class HomeFragment : Fragment() {
                 )
             } else {
                 getString(R.string.jm_filter_tag)
-            }
+            },
+        )
 
         for (index in 0 until binding.siteChips.childCount) {
             val chip = binding.siteChips.getChildAt(index) as? Chip ?: continue
-            chip.isChecked = chip.tag == state.siteId
+            val checked = chip.tag == state.siteId
+            if (chip.isChecked != checked) chip.isChecked = checked
         }
     }
 
@@ -391,6 +415,11 @@ open class HomeFragment : Fragment() {
     }
 
     private fun setupList(siteId: String) {
+        // The RecyclerView itself is match_parent inside a fixed FrameLayout;
+        // letting it skip layout passes on adapter changes keeps first paint fast.
+        binding.recycler.setHasFixedSize(true)
+        binding.recycler.setItemViewCacheSize(12)
+        binding.recycler.recycledViewPool.setMaxRecycledViews(0, 24)
         val list = useListLayout(siteId)
         val ehCards = siteId == "eh"
         if (list == isJmList && ehCards == isEhCardAdapter && binding.recycler.adapter != null) return
@@ -405,7 +434,9 @@ open class HomeFragment : Fragment() {
             if (ehCards) {
                 val next = EhPostAdapter(container.images) { post -> openPost(post) }
                 adapter = next
-                binding.recycler.layoutManager = GridLayoutManager(requireContext(), jmSpans(width))
+                val manager = GridLayoutManager(requireContext(), jmSpans(width))
+                manager.initialPrefetchItemCount = 6
+                binding.recycler.layoutManager = manager
                 binding.recycler.adapter = next
                 return
             }
@@ -417,18 +448,21 @@ open class HomeFragment : Fragment() {
                 onDownload = { post -> downloadPost(post) },
             )
             adapter = next
-            binding.recycler.layoutManager = GridLayoutManager(
+            val manager = GridLayoutManager(
                 requireContext(),
                 if (singleColumnList) 1 else jmSpans(width),
             )
+            manager.initialPrefetchItemCount = 6
+            binding.recycler.layoutManager = manager
             binding.recycler.adapter = next
         } else {
             val next = WaterfallAdapter(container.images) { post -> openPost(post) }
             adapter = next
-            binding.recycler.layoutManager = StaggeredGridLayoutManager(
+            val manager = StaggeredGridLayoutManager(
                 waterfallSpans(width),
                 StaggeredGridLayoutManager.VERTICAL,
             )
+            binding.recycler.layoutManager = manager
             binding.recycler.adapter = next
         }
     }
@@ -1283,9 +1317,7 @@ open class HomeFragment : Fragment() {
     private fun updateJmAccountMenu() {
         binding.toolbar.visibility = if (jmModule || ehModule) View.GONE else View.VISIBLE
         binding.jmTopRow.visibility = if (jmModule || ehModule) View.VISIBLE else View.GONE
-        binding.jmHomeTitle.visibility = if (jmModule || ehModule) View.VISIBLE else View.GONE
         binding.jmMenuButton.visibility = if (jmModule) View.VISIBLE else View.GONE
-        binding.jmHomeTitle.text = if (ehModule) "EH Viewer" else getString(R.string.jm_viewer_title)
         if (!jmModule && !ehModule) binding.jmContinueCard.visibility = View.GONE
         binding.toolbar.title = when {
             jmModule -> ""

@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.Credentials
 import okhttp3.Dns
 import okhttp3.HttpUrl
@@ -61,6 +62,9 @@ class HttpEngine(
         .followRedirects(true)
         .followSslRedirects(true)
         .retryOnConnectionFailure(true)
+        // Shared across all per-route newBuilder() clients so 40 concurrent
+        // thumbnail requests reuse TLS connections instead of re-handshaking.
+        .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)

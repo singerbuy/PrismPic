@@ -61,19 +61,6 @@
         </HorizontalScrollView>
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/jm_home_title"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:layout_marginBottom="2dp"
-        android:gravity="center"
-        android:text="@string/jm_viewer_title"
-        android:textColor="@color/text_primary"
-        android:textSize="24sp"
-        android:textStyle="bold"
-        android:visibility="gone" />
-
     <com.google.android.material.card.MaterialCardView
         android:id="@+id/jm_continue_card"
         style="@style/Widget.JMComic.Card"
@@ -89,12 +76,12 @@
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:padding="10dp">
+            android:padding="8dp">
 
             <ImageView
                 android:id="@+id/jm_continue_cover"
-                android:layout_width="52dp"
-                android:layout_height="70dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="@drawable/bg_cover_placeholder"
                 android:contentDescription="@null"
                 android:scaleType="centerCrop" />
@@ -226,15 +213,6 @@
         android:paddingEnd="@dimen/content_margin">
 
         <com.google.android.material.chip.Chip
-            android:id="@+id/chip_jm_filter"
-            style="@style/Widget.JMComic.Chip"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:checkable="false"
-            android:text="@string/jm_filter"
-            android:visibility="gone" />
-
-        <com.google.android.material.chip.Chip
             android:id="@+id/chip_jm_type"
             style="@style/Widget.JMComic.Chip"
             android:layout_width="wrap_content"
@@ -278,15 +256,6 @@
             android:layout_marginStart="6dp"
             android:checkable="false"
             android:text="@string/period_week"
-            android:visibility="gone" />
-
-        <com.google.android.material.chip.Chip
-            android:id="@+id/chip_sort"
-            style="@style/Widget.JMComic.Chip"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:checkable="false"
             android:visibility="gone" />
 
         <Space

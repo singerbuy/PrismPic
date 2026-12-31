@@ -5,7 +5,7 @@
         <item name="colorPrimary">@color/accent</item>
         <item name="colorOnPrimary">@color/text_on_accent</item>
         <item name="colorPrimaryContainer">@color/accent_soft</item>
-        <item name="colorOnPrimaryContainer">@color/text_on_accent</item>
+        <item name="colorOnPrimaryContainer">@color/text_on_accent_soft</item>
         <item name="colorSecondary">@color/accent_second</item>
         <item name="colorOnSecondary">@color/text_on_accent</item>
         <item name="colorSurface">@color/surface</item>

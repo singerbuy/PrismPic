@@ -6,4 +6,8 @@
     <dimen name="viewer_thumb_strip_height">74dp</dimen>
     <dimen name="home_cover_width">96dp</dimen>
     <dimen name="home_cover_height">128dp</dimen>
+    <dimen name="detail_hero_height">184dp</dimen>
+    <dimen name="detail_cover_width">84dp</dimen>
+    <dimen name="detail_cover_height">120dp</dimen>
+    <dimen name="detail_text_margin">116dp</dimen>
 </resources>

@@ -68,12 +68,37 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private var nextPage = 1
     private var adapterHasMore = true
     private var inFlight = false
+    private var bootstrapped = false
     private var lastProxy: String = container.proxy.describe()
 
     init {
         viewModelScope.launch {
             VerificationBus.verified.collect { siteId ->
                 if (siteId == _state.value.siteId) reload(force = true)
+            }
+        }
+    }
+
+    /**
+     * First site selection for the visible module. The ViewModel's default site
+     * (e.g. yande) must not fire a wasted network request before the JM/EH tab
+     * selects its own site, otherwise the two requests compete on first launch.
+     */
+    fun bootstrap(siteId: String) {
+        if (bootstrapped) {
+            selectSite(siteId)
+            return
+        }
+        bootstrapped = true
+        val current = _state.value
+        if (current.siteId != siteId) {
+            scrollPosition = 0
+            settings.site = siteId
+            if (siteId != "jm" && siteId != "eh") settings.gallerySite = siteId
+            settings.mode = "latest"
+            settings.query = ""
+            _state.update {
+                it.copy(siteId = siteId, mode = "latest", query = "", posts = emptyList())
             }
         }
         reload()
@@ -188,7 +213,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.siteId == target) {
             reload()
         } else {
-            selectSite(target)
+            bootstrap(target)
         }
     }
 
