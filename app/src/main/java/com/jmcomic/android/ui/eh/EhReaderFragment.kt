@@ -19,6 +19,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.jmcomic.android.R
+import com.jmcomic.android.core.Logx
 import com.jmcomic.android.data.HistoryWriteGate
 import com.jmcomic.android.data.LocalStoreIo
 import com.jmcomic.android.data.model.MediaItem
@@ -221,7 +222,9 @@ class EhReaderFragment : Fragment() {
         if (post.site != "eh") return
         if (!historyGate.shouldWrite("${post.id}:$page", force = force)) return
         LocalStoreIo.run { container.ehLocal.saveHistory(post, page, total) }
-        if (force) LocalStoreIo.flushBlocking()
+        if (force && !LocalStoreIo.flushBlocking()) {
+            Logx.e("EhReaderFragment", "force history save flush timed out")
+        }
     }
 
     private fun applySettings() {

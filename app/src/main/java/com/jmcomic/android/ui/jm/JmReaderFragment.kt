@@ -15,6 +15,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.jmcomic.android.JmApp
 import com.jmcomic.android.R
+import com.jmcomic.android.core.Logx
 import com.jmcomic.android.databinding.FragmentJmReaderBinding
 import com.jmcomic.android.site.adapters.JmChapter
 import com.jmcomic.android.ui.MainActivity
@@ -497,7 +498,9 @@ class JmReaderFragment : Fragment() {
                 page = page,
             )
         }
-        if (force) LocalStoreIo.flushBlocking()
+        if (force && !LocalStoreIo.flushBlocking()) {
+            Logx.e("JmReaderFragment", "force progress save flush timed out")
+        }
     }
 
     private fun saveProgress(force: Boolean = false) {

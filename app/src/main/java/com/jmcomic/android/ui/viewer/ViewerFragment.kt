@@ -19,6 +19,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.jmcomic.android.JmApp
 import com.jmcomic.android.R
+import com.jmcomic.android.core.Logx
 import com.jmcomic.android.core.VerificationBus
 import com.jmcomic.android.data.HistoryWriteGate
 import com.jmcomic.android.data.LocalStoreIo
@@ -253,6 +254,9 @@ class ViewerFragment : Fragment() {
         if (post.site != "eh") return
         if (!historyGate.shouldWrite("${post.id}:$index", force = force)) return
         LocalStoreIo.run { container.ehLocal.saveHistory(post, index, total) }
+        if (force && !LocalStoreIo.flushBlocking()) {
+            Logx.e("ViewerFragment", "force history save flush timed out")
+        }
     }
 
     private fun onPageChanged(position: Int, fromSwipe: Boolean = false) {
@@ -440,6 +444,12 @@ class ViewerFragment : Fragment() {
 
     override fun onDestroyView() {
         handler.removeCallbacks(hideRunnable)
+        if (_binding != null && items.isNotEmpty()) {
+            val index = binding.pager.currentItem.coerceIn(0, items.lastIndex)
+            albumViewModel.state.value.post?.takeIf { it.site == "eh" }?.let { target ->
+                saveEhHistory(target, index, items.size, force = true)
+            }
+        }
         if (this::pagerAdapter.isInitialized) pagerAdapter.detachAll()
         if (this::thumbAdapter.isInitialized) binding.thumbStrip.adapter = null
         binding.pager.unregisterOnPageChangeCallback(pageCallback)

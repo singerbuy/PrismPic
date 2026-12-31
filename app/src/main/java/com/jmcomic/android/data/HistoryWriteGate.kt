@@ -17,8 +17,12 @@ class HistoryWriteGate(private val minIntervalMs: Long = 600L) {
         force: Boolean = false,
     ): Boolean {
         if (key.isBlank()) return false
-        if (key == lastKey) return false
-        if (!force && lastAt != 0L && now - lastAt < minIntervalMs) return false
+        // Lifecycle force saves must bypass both the duplicate-key and interval
+        // throttles so the caller always enqueues and flushes the final page.
+        if (!force) {
+            if (key == lastKey) return false
+            if (lastAt != 0L && now - lastAt < minIntervalMs) return false
+        }
         lastKey = key
         lastAt = now
         return true

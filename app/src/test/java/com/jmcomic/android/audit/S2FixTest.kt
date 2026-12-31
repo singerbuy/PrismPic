@@ -6,6 +6,7 @@ import com.jmcomic.android.core.NetworkException
 import com.jmcomic.android.core.Settings
 import com.jmcomic.android.data.EhLocalStore
 import com.jmcomic.android.data.HistoryJsonFiles
+import com.jmcomic.android.data.HistoryWriteGate
 import com.jmcomic.android.data.JmLocalStore
 import com.jmcomic.android.data.LocalStoreIo
 import com.jmcomic.android.data.model.GalleryPage
@@ -39,6 +40,7 @@ import java.io.File
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -141,11 +143,85 @@ class S2FixTest {
 
     @Test
     fun `localStoreIo logs failing block and flush survives it`() {
+        val logs = CopyOnWriteArrayList<Pair<String, String>>()
+        val originalLogger = LocalStoreIo.errorLogger
         val afterFailure = CountDownLatch(1)
-        LocalStoreIo.run { throw IllegalStateException("disk full") }
-        LocalStoreIo.run { afterFailure.countDown() }
-        assertTrue("flushBlocking must complete after failing block", LocalStoreIo.flushBlocking(3_000))
-        assertTrue("block after failure must still run", afterFailure.await(1, TimeUnit.SECONDS))
+        try {
+            LocalStoreIo.errorLogger = { tag, message, _ -> logs.add(tag to message) }
+            LocalStoreIo.run { throw IllegalStateException("disk full") }
+            LocalStoreIo.run { afterFailure.countDown() }
+            assertTrue("flushBlocking must complete after failing block", LocalStoreIo.flushBlocking(3_000))
+            assertTrue("block after failure must still run", afterFailure.await(1, TimeUnit.SECONDS))
+            assertTrue("write failure must emit an observable error log", logs.any {
+                it.first == "LocalStoreIo" && it.second.contains("write failed")
+            })
+        } finally {
+            LocalStoreIo.errorLogger = originalLogger
+        }
+    }
+
+    @Test
+    fun `flushBlocking respects short main-thread bound and logs timeout`() {
+        val logs = CopyOnWriteArrayList<Pair<String, String>>()
+        val originalLogger = LocalStoreIo.errorLogger
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            LocalStoreIo.errorLogger = { tag, message, _ -> logs.add(tag to message) }
+            LocalStoreIo.run {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+
+            val startedAt = System.nanoTime()
+            assertFalse("flushBlocking must return false when bound elapses", LocalStoreIo.flushBlocking())
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+            assertTrue("bound should be ${LocalStoreIo.DEFAULT_FLUSH_TIMEOUT_MS}ms, elapsed ${elapsedMs}ms",
+                elapsedMs >= LocalStoreIo.DEFAULT_FLUSH_TIMEOUT_MS - 50 && elapsedMs < 1_200)
+            assertTrue("timeout must emit an observable Logx.e error", logs.any {
+                it.first == "LocalStoreIo" && it.second.contains("timed out")
+            })
+        } finally {
+            release.countDown()
+            LocalStoreIo.errorLogger = originalLogger
+            LocalStoreIo.flushBlocking(3_000)
+        }
+    }
+
+    @Test
+    fun `force save after same-key non-force write bypasses gate and waits for queued writes`() {
+        val gate = HistoryWriteGate(minIntervalMs = 600L)
+        val key = "42:7"
+        val writes = CopyOnWriteArrayList<String>()
+        val firstEntered = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        try {
+            assertTrue("initial non-force page write must pass", gate.shouldWrite(key, now = 1_000L))
+            LocalStoreIo.run {
+                firstEntered.countDown()
+                releaseFirst.await(5, TimeUnit.SECONDS)
+                writes.add("page-7")
+            }
+            assertTrue(firstEntered.await(2, TimeUnit.SECONDS))
+            assertFalse("same-key non-force write must be throttled", gate.shouldWrite(key, now = 1_010L))
+
+            // Lifecycle force save on the very same page must enqueue and wait on the barrier.
+            assertTrue("force save must bypass same-key throttle", gate.shouldWrite(key, now = 1_010L, force = true))
+            LocalStoreIo.run { writes.add("force-7") }
+            val releaser = Thread {
+                Thread.sleep(80)
+                releaseFirst.countDown()
+            }
+            releaser.start()
+            assertTrue("force save must wait for previously queued writes", LocalStoreIo.flushBlocking())
+            releaser.join(2_000)
+            assertEquals(listOf("page-7", "force-7"), writes.toList())
+            assertTrue("force must also bypass interval throttle", gate.shouldWrite("42:8", now = 1_020L, force = true))
+        } finally {
+            releaseFirst.countDown()
+            LocalStoreIo.flushBlocking(3_000)
+        }
     }
 
     @Test

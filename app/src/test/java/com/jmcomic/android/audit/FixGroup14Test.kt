@@ -39,14 +39,16 @@ class FixGroup14Test {
         val gate = HistoryWriteGate(minIntervalMs = 600L)
         assertFalse(gate.shouldWrite(""))
         assertTrue(gate.shouldWrite("p:1", now = 1_000, force = true))
-        assertFalse(gate.shouldWrite("p:1", now = 2_000, force = true))
+        // Force saves bypass the duplicate-key throttle.
+        assertTrue(gate.shouldWrite("p:1", now = 1_050, force = true))
         // Different page within the interval is dropped.
         assertFalse(gate.shouldWrite("p:2", now = 1_100))
         assertFalse(gate.shouldWrite("p:3", now = 1_500))
         // Once the interval passes, the new page is persisted.
-        assertTrue(gate.shouldWrite("p:3", now = 1_601))
+        assertTrue(gate.shouldWrite("p:3", now = 1_651))
         assertFalse(gate.shouldWrite("p:3", now = 2_000))
         // Lifecycle stop saves the final page regardless of throttling.
-        assertTrue(gate.shouldWrite("p:4", now = 1_650, force = true))
+        assertTrue(gate.shouldWrite("p:4", now = 2_050, force = true))
+        assertTrue(gate.shouldWrite("p:4", now = 2_060, force = true))
     }
 }

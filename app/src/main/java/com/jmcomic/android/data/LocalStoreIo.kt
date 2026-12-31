@@ -16,8 +16,18 @@ import kotlinx.coroutines.CompletableDeferred
  * old write can never be reordered after a newer one.
  */
 object LocalStoreIo {
+    /** Main-thread bound for lifecycle force saves; short enough to avoid ANR. */
+    const val DEFAULT_FLUSH_TIMEOUT_MS: Long = 500L
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val tail = AtomicReference(CompletableDeferred<Unit>().apply { complete(Unit) })
+
+    /** Injectable log seam for tests; defaults to [Logx.e] with a stderr fallback. */
+    @Volatile
+    internal var errorLogger: (String, String, Throwable?) -> Unit = { tag, message, error ->
+        runCatching { Logx.e(tag, message, error) }
+            .onFailure { System.err.println("JM/$tag $message: $error") }
+    }
 
     fun run(block: () -> Unit) {
         val barrier = CompletableDeferred<Unit>()
@@ -25,7 +35,7 @@ object LocalStoreIo {
         scope.launch {
             try {
                 previous.join()
-                runCatching(block).onFailure(::logFailure)
+                runCatching(block).onFailure { logError("local store write failed", it) }
             } finally {
                 barrier.complete(Unit)
             }
@@ -40,17 +50,25 @@ object LocalStoreIo {
     /**
      * Bounded synchronous barrier for lifecycle force saves (`onStop` /
      * `onDestroyView`), where the calling thread must not proceed before the
-     * final page has reached disk. Returns false if the bound elapsed.
+     * final page has reached disk. Returns false and logs an observable error
+     * if the bound elapsed.
      */
-    fun flushBlocking(timeoutMs: Long = 2_000): Boolean = runBlocking {
-        withTimeoutOrNull(timeoutMs) {
+    fun flushBlocking(timeoutMs: Long = DEFAULT_FLUSH_TIMEOUT_MS): Boolean = runBlocking {
+        val flushed = withTimeoutOrNull(timeoutMs) {
             flush()
             true
         } ?: false
+        if (!flushed) {
+            logError(
+                "local store flush timed out after ${timeoutMs}ms",
+                IllegalStateException("local store flush timed out"),
+            )
+        }
+        flushed
     }
 
-    private fun logFailure(error: Throwable) {
-        runCatching { Logx.e("LocalStoreIo", "local store write failed", error) }
-            .onFailure { System.err.println("JM/LocalStoreIo local store write failed: $error") }
+    private fun logError(message: String, error: Throwable?) {
+        runCatching { errorLogger("LocalStoreIo", message, error) }
+            .onFailure { System.err.println("JM/LocalStoreIo $message: $error") }
     }
 }
