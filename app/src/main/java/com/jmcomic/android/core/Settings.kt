@@ -10,10 +10,11 @@ import com.jmcomic.android.net.UserAgents
  * `android`-specific storage target) so behaviour stays aligned while the
  * backend (MediaStore / SAF) is platform native.
  */
-class Settings(context: Context) {
+class Settings internal constructor(private val prefs: SharedPreferences) {
 
-    private val prefs: SharedPreferences =
-        context.getSharedPreferences("jm_settings", Context.MODE_PRIVATE)
+    constructor(context: Context) : this(
+        context.getSharedPreferences("jm_settings", Context.MODE_PRIVATE),
+    )
 
     // Preferences are read on demand at their point of use; no change listener
     // is registered because every write would otherwise wake a listener (and

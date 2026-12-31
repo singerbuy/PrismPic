@@ -204,6 +204,12 @@ class EhReaderFragment : Fragment() {
 
     override fun onDestroyView() {
         handler.removeCallbacks(autoRunnable)
+        if (_binding != null && items.isNotEmpty()) {
+            val page = binding.pager.currentItem.coerceIn(0, items.lastIndex)
+            post?.takeIf { it.site == "eh" }?.let { target ->
+                saveHistory(target, page, items.size, force = true)
+            }
+        }
         if (this::pagerAdapter.isInitialized) pagerAdapter.detachAll()
         binding.pager.unregisterOnPageChangeCallback(pageCallback)
         binding.pager.adapter = null
@@ -215,6 +221,7 @@ class EhReaderFragment : Fragment() {
         if (post.site != "eh") return
         if (!historyGate.shouldWrite("${post.id}:$page", force = force)) return
         LocalStoreIo.run { container.ehLocal.saveHistory(post, page, total) }
+        if (force) LocalStoreIo.flushBlocking()
     }
 
     private fun applySettings() {

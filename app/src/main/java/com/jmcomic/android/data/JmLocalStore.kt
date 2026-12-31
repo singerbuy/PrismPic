@@ -34,10 +34,15 @@ data class JmFavoriteEntry(
  * re-parse the JSON file on every write, and writes go through
  * [HistoryJsonFiles.writeAtomically] so a crash cannot truncate the shelf.
  */
-class JmLocalStore(context: Context) {
+class JmLocalStore internal constructor(
+    private val historyFile: File,
+    private val favoriteFile: File,
+) {
+    constructor(context: Context) : this(
+        File(context.filesDir, "gallery/jm_history.json"),
+        File(context.filesDir, "gallery/jm_favorites.json"),
+    )
 
-    private val historyFile = File(context.filesDir, "gallery/jm_history.json")
-    private val favoriteFile = File(context.filesDir, "gallery/jm_favorites.json")
     private val lock = Any()
     private var historyCache: MutableList<JmHistoryEntry>? = null
     private var favoriteCache: MutableList<JmFavoriteEntry>? = null
@@ -74,6 +79,7 @@ class JmLocalStore(context: Context) {
         }
     }
 
+    @JvmOverloads
     fun recordProgress(
         albumId: String,
         title: String,
@@ -83,11 +89,14 @@ class JmLocalStore(context: Context) {
         chapterName: String,
         chapterIndex: Int,
         page: Int,
+        updatedAt: Long = System.currentTimeMillis(),
     ) {
         if (albumId.isBlank() || chapterId.isBlank()) return
         synchronized(lock) {
             val list = historyEntries()
             val existing = list.firstOrNull { it.albumId == albumId }
+            // A delayed old write must never roll back a newer reading position.
+            if (existing != null && updatedAt < existing.updatedAt) return@synchronized
             val entry = JmHistoryEntry(
                 albumId = albumId,
                 title = title.ifBlank { existing?.title.orEmpty() },
@@ -97,7 +106,7 @@ class JmLocalStore(context: Context) {
                 chapterName = chapterName,
                 chapterIndex = chapterIndex,
                 page = page.coerceAtLeast(0),
-                updatedAt = System.currentTimeMillis(),
+                updatedAt = maxOf(updatedAt, existing?.updatedAt ?: 0L),
             )
             list.removeAll { it.albumId == albumId }
             list.add(entry)
@@ -232,7 +241,7 @@ class JmLocalStore(context: Context) {
                 )
             }
             HistoryJsonFiles.writeAtomically(file, array.toString())
-        }.onFailure { Logx.w("JmLibrary", "write ${file.name} failed: ${it.message}") }
+        }.onFailure { Logx.w("JmLibrary", "write ${file.name} failed: ${it.message}", it) }
     }
 
     private fun historyJson(entry: JmHistoryEntry) = JSONObject().apply {

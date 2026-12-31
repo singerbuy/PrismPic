@@ -26,21 +26,28 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * Built-in adapters plus user JSON rules. Built-ins are created once so their
  * cookies/route state stay stable across rule reloads.
  */
-class SiteRegistry(
-    private val context: Context,
-    private val http: HttpEngine,
+class SiteRegistry private constructor(
+    private val context: Context?,
+    private val http: HttpEngine?,
     private val settings: Settings,
+    testAdapters: List<SiteAdapter>?,
 ) {
+    constructor(context: Context, http: HttpEngine, settings: Settings) :
+        this(context, http, settings, null)
 
-    private val webFetcher = WebHtmlFetcher(context.applicationContext)
+    /** JVM test seam: inject adapters without constructing Android WebView/rule loader. */
+    internal constructor(adapters: List<SiteAdapter>, settings: Settings) :
+        this(null, null, settings, adapters)
+
+    private val webFetcher = context?.applicationContext?.let(::WebHtmlFetcher)
     private val filterSplit = Regex("[,;\\s]+")
 
-    private val builtins: List<SiteAdapter> = listOf(
-        JmAdapter(http, settings),
+    private val builtins: List<SiteAdapter> = testAdapters ?: listOf(
+        JmAdapter(http!!, settings),
         EhAdapter(http, settings),
         MoebooruAdapter(http, settings, "yande"),
         MoebooruAdapter(http, settings, "konachan"),
-        DanbooruAdapter(http, settings, webFetcher),
+        DanbooruAdapter(http, settings, webFetcher!!),
         GelbooruAdapter(http, settings),
         WallhavenAdapter(http, settings),
         CosplayteleAdapter(http, settings),
@@ -53,7 +60,11 @@ class SiteRegistry(
         AnimePicturesAdapter(http, settings),
     )
 
-    private val ruleLoader = RuleLoader(context, http, settings)
+    private val ruleLoader = if (context != null && http != null) {
+        RuleLoader(context, http, settings)
+    } else {
+        null
+    }
     private var current: List<SiteAdapter> = emptyList()
     /** Id index rebuilt with [current]; image header lookups hit it per request. */
     private var byId: Map<String, SiteAdapter> = emptyMap()
@@ -62,11 +73,16 @@ class SiteRegistry(
     val ruleCount = MutableStateFlow(0)
 
     init {
-        reloadRules()
+        if (ruleLoader != null) {
+            reloadRules()
+        } else {
+            current = builtins
+            byId = current.associateBy { it.id }
+        }
     }
 
     fun reloadRules(): Int {
-        val result = ruleLoader.load()
+        val result = ruleLoader!!.load()
         val merged = SiteRuleMerge.merge(
             builtins = builtins,
             builtinId = { it.id },

@@ -10,6 +10,7 @@ import com.jmcomic.android.data.model.BatchResult
 import com.jmcomic.android.data.model.GalleryPage
 import com.jmcomic.android.data.model.Post
 import com.jmcomic.android.data.model.SearchQuery
+import com.jmcomic.android.core.CancelledException
 import com.jmcomic.android.core.ChallengeException
 import com.jmcomic.android.core.NetworkException
 import com.jmcomic.android.site.SiteRegistry
@@ -24,7 +25,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
-import android.util.LruCache
 
 /**
  * Service facade (desktop `GalleryService`): TTL page/detail caches plus the
@@ -38,8 +38,29 @@ class GalleryRepository(
 
     private data class Entry<T>(val at: Long, val value: T)
 
-    private val pageCache = LruCache<String, Entry<GalleryPage>>(96)
-    private val detailCache = LruCache<String, Entry<Post>>(256)
+    /** Bounded LRU map kept in plain JVM collections so cache logic is unit-testable. */
+    private class BoundedCache<T>(private val maxSize: Int) {
+        private val map = object : LinkedHashMap<String, T>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean =
+                size > maxSize
+        }
+
+        @Synchronized
+        fun get(key: String): T? = map[key]
+
+        @Synchronized
+        fun put(key: String, value: T) {
+            map[key] = value
+        }
+
+        @Synchronized
+        fun evictAll() {
+            map.clear()
+        }
+    }
+
+    private val pageCache = BoundedCache<Entry<GalleryPage>>(96)
+    private val detailCache = BoundedCache<Entry<Post>>(256)
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshing = ConcurrentHashMap.newKeySet<String>()
     /** Single-flight network fetches keyed by page cache key. */
@@ -97,21 +118,28 @@ class GalleryRepository(
         val deferred = CompletableDeferred<GalleryPage>()
         val existing = fetchInFlight.putIfAbsent(key, deferred)
         if (existing != null) return existing.await()
-        try {
-            val page = withContext(Dispatchers.IO) {
-                val page = if (mode == "popular") adapter.popular(query) else adapter.search(query)
-                pageCache.put(key, Entry(System.currentTimeMillis(), page))
-                diskCache?.write(key, page)
-                page
+        // Run the shared network call in an independent scope: cancelling the
+        // initiating caller must never cancel or poison waiters sharing this key.
+        refreshScope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) {
+                    val page = if (mode == "popular") adapter.popular(query) else adapter.search(query)
+                    pageCache.put(key, Entry(System.currentTimeMillis(), page))
+                    diskCache?.write(key, page)
+                    page
+                }
+                deferred.complete(page)
+            } catch (cancel: CancellationException) {
+                // Translate internal scope cancellation into a retryable error
+                // so waiters never receive the initiator's CancellationException.
+                deferred.completeExceptionally(CancelledException("单飞请求已中断：$siteId"))
+            } catch (error: Throwable) {
+                deferred.completeExceptionally(error)
+            } finally {
+                fetchInFlight.remove(key, deferred)
             }
-            deferred.complete(page)
-            return page
-        } catch (error: Throwable) {
-            deferred.completeExceptionally(error)
-            throw error
-        } finally {
-            fetchInFlight.remove(key, deferred)
         }
+        return deferred.await()
     }
 
     /**

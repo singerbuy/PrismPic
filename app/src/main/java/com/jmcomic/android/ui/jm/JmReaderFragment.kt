@@ -472,9 +472,11 @@ class JmReaderFragment : Fragment() {
         }
     }
 
-    private fun recordProgress(state: JmReaderState, page: Int) {
+    private fun recordProgress(state: JmReaderState, page: Int, force: Boolean = false) {
         if (albumId.isBlank() || state.chapterId.isBlank()) return
-        // State re-emits for loading/error/toolbar changes; only persist real page changes.
+        // State re-emits for loading/error/toolbar changes; only persist real page changes,
+        // except lifecycle force saves which must always commit the final position.
+        if (force) progressGate.reset()
         if (!progressGate.shouldRecord(state.chapterId, page)) return
         val aId = albumId
         val aTitle = albumTitle
@@ -495,11 +497,12 @@ class JmReaderFragment : Fragment() {
                 page = page,
             )
         }
+        if (force) LocalStoreIo.flushBlocking()
     }
 
-    private fun saveProgress() {
+    private fun saveProgress(force: Boolean = false) {
         val state = viewModel.state.value
-        recordProgress(state, currentIndex)
+        recordProgress(state, currentIndex, force = force)
     }
 
     private fun showError(message: String) {
@@ -517,12 +520,13 @@ class JmReaderFragment : Fragment() {
     }
 
     override fun onStop() {
-        if (_binding != null) saveProgress()
+        if (_binding != null) saveProgress(force = true)
         (requireActivity() as MainActivity).exitImmersive()
         super.onStop()
     }
 
     override fun onDestroyView() {
+        if (_binding != null) saveProgress(force = true)
         binding.root.keepScreenOn = false
         requireActivity().window.attributes = requireActivity().window.attributes.apply {
             screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE

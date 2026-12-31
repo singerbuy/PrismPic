@@ -1,6 +1,7 @@
 package com.jmcomic.android.data
 
 import android.content.Context
+import com.jmcomic.android.core.Logx
 import com.jmcomic.android.data.model.Post
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,9 +14,15 @@ import java.io.File
  * re-parse the history JSON, and every write is atomic via
  * [HistoryJsonFiles.writeAtomically].
  */
-class EhLocalStore(context: Context) {
-    private val file = File(context.filesDir, "gallery/eh_favorites.json")
-    private val historyFile = File(context.filesDir, "gallery/eh_history.json")
+class EhLocalStore internal constructor(
+    private val file: File,
+    private val historyFile: File,
+) {
+    constructor(context: Context) : this(
+        File(context.filesDir, "gallery/eh_favorites.json"),
+        File(context.filesDir, "gallery/eh_history.json"),
+    )
+
     private val lock = Any()
     private var favoriteCache: MutableList<Entry>? = null
     private var historyCache: MutableList<History>? = null
@@ -56,10 +63,19 @@ class EhLocalStore(context: Context) {
         val updatedAt: Long,
     )
 
-    fun saveHistory(post: Post, page: Int, total: Int) {
+    @JvmOverloads
+    fun saveHistory(
+        post: Post,
+        page: Int,
+        total: Int,
+        updatedAt: Long = System.currentTimeMillis(),
+    ) {
         synchronized(lock) {
+            val existing = historyEntries().firstOrNull { it.post.id == post.id }
+            // A delayed old write must never roll back a newer reading position.
+            if (existing != null && updatedAt < existing.updatedAt) return@synchronized
             val entries = historyEntries().filter { it.post.id != post.id }.toMutableList()
-            entries.add(0, History(post, page.coerceAtLeast(0), total, System.currentTimeMillis()))
+            entries.add(0, History(post, page.coerceAtLeast(0), total, maxOf(updatedAt, existing?.updatedAt ?: 0L)))
             persistHistory(entries)
         }
     }
@@ -82,7 +98,12 @@ class EhLocalStore(context: Context) {
     fun clearHistory() {
         synchronized(lock) {
             historyCache = mutableListOf()
-            HistoryJsonFiles.writeAtomically(historyFile, "[]")
+            try {
+                HistoryJsonFiles.writeAtomically(historyFile, "[]")
+            } catch (error: Exception) {
+                Logx.e("EhLibrary", "clear ${historyFile.name} failed", error)
+                throw error
+            }
         }
     }
 
@@ -104,7 +125,12 @@ class EhLocalStore(context: Context) {
                     .put("updated_at", h.updatedAt),
             )
         }
-        HistoryJsonFiles.writeAtomically(historyFile, array.toString())
+        try {
+            HistoryJsonFiles.writeAtomically(historyFile, array.toString())
+        } catch (error: Exception) {
+            Logx.e("EhLibrary", "write ${historyFile.name} failed", error)
+            throw error
+        }
     }
 
     private fun historyEntries(): MutableList<History> {
@@ -192,7 +218,8 @@ class EhLocalStore(context: Context) {
         return runCatching {
             val array = JSONArray(file.readText())
             (0 until array.length()).mapNotNull { array.optJSONObject(it) }
-        }.getOrDefault(emptyList())
+        }.onFailure { Logx.w("EhLibrary", "read ${file.name} failed", it) }
+            .getOrDefault(emptyList())
     }
 
     private fun write(entries: List<Entry>) {
@@ -209,6 +236,11 @@ class EhLocalStore(context: Context) {
                     .put("added_at", e.addedAt),
             )
         }
-        HistoryJsonFiles.writeAtomically(file, array.toString())
+        try {
+            HistoryJsonFiles.writeAtomically(file, array.toString())
+        } catch (error: Exception) {
+            Logx.e("EhLibrary", "write ${file.name} failed", error)
+            throw error
+        }
     }
 }
