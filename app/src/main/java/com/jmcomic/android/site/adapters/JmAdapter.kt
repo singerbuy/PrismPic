@@ -626,7 +626,12 @@ class JmAdapter(
 
     // -- discovery -------------------------------------------------------
     suspend fun latestPage(page: Int): GalleryPage =
-        pageFrom(api("/latest", mapOf("page" to (page - 1).coerceAtLeast(0).toString())), page)
+        parseLatestPayload(
+            apiRaw("/latest", mapOf("page" to (page - 1).coerceAtLeast(0).toString())),
+            page,
+            coverUrl = ::coverUrl,
+            baseUrl = baseUrl,
+        )
 
     suspend fun ranking(period: String, page: Int): GalleryPage {
         val suffix = when (period) {
@@ -831,34 +836,8 @@ class JmAdapter(
         return GalleryPage(posts = posts, page = page, hasMore = hasMore, total = total)
     }
 
-    private fun parseSummary(item: JSONObject?): Post? {
-        if (item == null) return null
-        val albumId = item.optString("id")
-        if (albumId.isBlank()) return null
-        val tags = item.optJSONArray("tags")?.let { array ->
-            (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
-        } ?: TextUtils.splitTags(item.optString("tags"))
-        val category = item.optJSONObject("category")?.optString("title").orEmpty()
-        return Post(
-            site = id,
-            id = albumId,
-            title = item.optString("name"),
-            previewUrl = coverUrl(albumId),
-            sampleUrl = coverUrl(albumId),
-            fileUrl = "",
-            ext = "jpg",
-            tags = tags,
-            author = item.optString("author"),
-            pageUrl = "$baseUrl/album/$albumId",
-            rating = "e",
-            images = emptyList(),
-            itemCount = 0,
-            extra = mapOf(
-                "category" to category,
-                "description" to TextUtils.stripHtml(item.optString("description")),
-            ),
-        )
-    }
+    private fun parseSummary(item: JSONObject?): Post? =
+        parseSummary(item, site = id, baseUrl = baseUrl, coverUrl = ::coverUrl)
 
     private suspend fun albumPost(albumId: String): Post {
         val album = resolveAlbum(api("/album", mapOf("id" to albumId)))
@@ -916,6 +895,76 @@ class JmAdapter(
     private fun coverUrl(albumId: String): String = "https://$imgHost/media/albums/${albumId}_3x4.jpg"
 
     companion object {
+        /**
+         * /latest is 0-based and returns either a bare JSONArray of summaries or
+         * an object envelope carrying them. Each request is one full server page;
+         * hasMore follows total when supplied, otherwise the returned page size.
+         */
+        internal fun parseLatestPayload(
+            raw: String,
+            page: Int,
+            coverUrl: (String) -> String,
+            baseUrl: String = "https://18comic.vip",
+        ): GalleryPage {
+            val trimmed = raw.trim()
+            val array: JSONArray
+            val total: Int
+            if (trimmed.startsWith("[")) {
+                array = JSONArray(trimmed)
+                total = 0
+            } else {
+                val data = JSONObject(trimmed)
+                array = data.optJSONArray("content")
+                    ?: data.optJSONArray("list")
+                    ?: data.optJSONArray("data")
+                    ?: JSONArray()
+                total = TextUtils.toInt(data.opt("total"))
+            }
+            val posts = (0 until array.length()).mapNotNull {
+                parseSummary(array.optJSONObject(it), site = "jm", baseUrl = baseUrl, coverUrl = coverUrl)
+            }
+            val hasMore = when {
+                posts.isEmpty() -> false
+                total > 0 -> page * PAGE_SIZE < total
+                else -> array.length() >= PAGE_SIZE
+            }
+            return GalleryPage(posts = posts, page = page, hasMore = hasMore, total = total)
+        }
+
+        private fun parseSummary(
+            item: JSONObject?,
+            site: String,
+            baseUrl: String,
+            coverUrl: (String) -> String,
+        ): Post? {
+            if (item == null) return null
+            val albumId = item.optString("id")
+            if (albumId.isBlank()) return null
+            val tags = item.optJSONArray("tags")?.let { array ->
+                (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
+            } ?: TextUtils.splitTags(item.optString("tags"))
+            val category = item.optJSONObject("category")?.optString("title").orEmpty()
+            return Post(
+                site = site,
+                id = albumId,
+                title = item.optString("name"),
+                previewUrl = coverUrl(albumId),
+                sampleUrl = coverUrl(albumId),
+                fileUrl = "",
+                ext = "jpg",
+                tags = tags,
+                author = item.optString("author"),
+                pageUrl = "$baseUrl/album/$albumId",
+                rating = "e",
+                images = emptyList(),
+                itemCount = 0,
+                extra = mapOf(
+                    "category" to category,
+                    "description" to TextUtils.stripHtml(item.optString("description")),
+                ),
+            )
+        }
+
         private const val PAGE_SIZE = 80
         private const val CLIENT_PAGE_SIZE = 40
         private const val DEFAULT_SCRAMBLE = 220980

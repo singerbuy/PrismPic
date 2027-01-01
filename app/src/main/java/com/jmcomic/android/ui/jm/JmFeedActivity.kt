@@ -10,6 +10,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.jmcomic.android.JmApp
 import com.jmcomic.android.R
+import com.jmcomic.android.core.Logx
 import com.jmcomic.android.data.model.GalleryPage
 import com.jmcomic.android.data.model.Post
 import com.jmcomic.android.data.model.SearchQuery
@@ -142,8 +143,11 @@ class JmFeedActivity : AppCompatActivity() {
                     binding.empty.text = "暂无内容"
                 }
             }.onFailure { error ->
+                val message = failureMessage(error, FAILED_LOAD_MESSAGE) {
+                    Logx.e("JmFeed", "load failed: mode=$mode page=$page", it)
+                }
                 binding.empty.visibility = View.VISIBLE
-                binding.empty.text = error.message ?: "加载失败"
+                binding.empty.text = message
             }
         }
     }
@@ -165,8 +169,11 @@ class JmFeedActivity : AppCompatActivity() {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     container.jmAdapter()?.favoriteFolders().orEmpty()
                 }
-            }.getOrElse {
-                Toast.makeText(this@JmFeedActivity, it.message ?: "收藏夹加载失败", Toast.LENGTH_SHORT).show()
+            }.getOrElse { error ->
+                val message = failureMessage(error, FAILED_FOLDERS_MESSAGE) {
+                    Logx.e("JmFeed", "favoriteFolders failed", it)
+                }
+                Toast.makeText(this@JmFeedActivity, message, Toast.LENGTH_SHORT).show()
                 return@launch
             }
             val labels = listOf("全部收藏") + folders.map { it.second }
@@ -185,6 +192,19 @@ class JmFeedActivity : AppCompatActivity() {
     }
 
     companion object {
+        const val FAILED_LOAD_MESSAGE = "加载失败，请稍后重试"
+        const val FAILED_FOLDERS_MESSAGE = "收藏夹加载失败，请稍后重试"
+
+        /** Log the raw exception for diagnosis and return fixed, safe user-facing copy. */
+        internal fun failureMessage(
+            error: Throwable,
+            fallback: String,
+            log: (Throwable) -> Unit,
+        ): String {
+            log(error)
+            return fallback
+        }
+
         const val EXTRA_MODE = "mode"
         const val EXTRA_QUERY = "query"
         const val EXTRA_IDS = "ids"
