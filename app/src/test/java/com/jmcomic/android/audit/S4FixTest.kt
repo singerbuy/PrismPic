@@ -15,6 +15,7 @@ import com.jmcomic.android.net.WarmOriginPool
 import com.jmcomic.android.net.originOf
 import com.jmcomic.android.site.SiteAdapter
 import com.jmcomic.android.site.SiteRegistry
+import com.jmcomic.android.ui.eh.EhHistoryClearAction
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -87,10 +88,17 @@ class S4FixTest {
     fun `warmOriginPool evicts least recently used origin and release destroys all warm entries`() {
         val evicted = CopyOnWriteArrayList<Pair<String, String>>()
         val pool = WarmOriginPool<String>(2) { origin, value -> evicted.add(origin to value) }
-        assertEquals("a1", pool.getOrCreate("a") { "a1" })
-        assertEquals("b1", pool.getOrCreate("b") { "b1" })
+        // TD-15: getOrCreate() was removed; LRU assertions now use the single lease API.
+        pool.releaseLease("a")
+        assertEquals("a1", pool.acquire("a") { "a1" })
+        pool.releaseLease("a")
+        pool.releaseLease("b")
+        assertEquals("b1", pool.acquire("b") { "b1" })
+        pool.releaseLease("b")
         pool.touch("a")
-        assertEquals("c1", pool.getOrCreate("c") { "c1" })
+        pool.releaseLease("c")
+        assertEquals("c1", pool.acquire("c") { "c1" })
+        pool.releaseLease("c")
 
         assertEquals("least recently used origin must be evicted", listOf("b" to "b1"), evicted)
         assertTrue("recently used origin must stay", pool.contains("a"))
@@ -234,37 +242,48 @@ class S4FixTest {
             jm.writer = jmWriter
         }
 
-        // 变更提示：新增/重构 UI 清空入口时，同步更新 UI_CLEAR_ENTRY_WHITELIST；
-        // 断言仅校验结构化接线（IO 结果消费 + 失败提示），不依赖具体变量名或全库字面量扫描。
+        // TD-18：运行时通过 EhHistoryClearAction 接缝验证清空结果/失败提示，
+        // 仅保留一条窄结构化守卫确认 confirmClear() 实际接入该接缝与 IO 清空操作。
+        // 变更提示：重构 confirmClear() 时保持 EhHistoryClearAction.execute 接线并更新此守卫。
+        val failureMessages = CopyOnWriteArrayList<String>()
+        val originalClear = EhHistoryClearAction.clear
+        val originalOnFailure = EhHistoryClearAction.onFailure
+        try {
+            EhHistoryClearAction.clear = { false }
+            EhHistoryClearAction.onFailure = { failureMessages.add(it) }
+            runBlocking {
+                EhHistoryClearAction.execute(
+                    ioClear = { error("injected clear must replace IO operation") },
+                    showFailure = { error("injected failure handler must replace Toast") },
+                )
+            }
+            assertEquals("failed clear must report the explicit failure message",
+                listOf(EhHistoryClearAction.FAILURE_MESSAGE), failureMessages)
+
+            EhHistoryClearAction.clear = { true }
+            runBlocking {
+                EhHistoryClearAction.execute(
+                    ioClear = { error("injected clear must replace IO operation") },
+                    showFailure = { error("successful clear must not show failure feedback") },
+                )
+            }
+            assertEquals("successful clear must not emit failure feedback", 1, failureMessages.size)
+        } finally {
+            EhHistoryClearAction.clear = originalClear
+            EhHistoryClearAction.onFailure = originalOnFailure
+        }
+
         val sourceRoot = generateSequence(File("").absoluteFile) { it.parentFile }
             .first { File(it, "app/src/main/java").isDirectory }
-        val mainRoot = File(sourceRoot, "app/src/main/java")
-        val mainSources = mainRoot.walkTopDown()
-            .filter { it.isFile && it.extension == "kt" }.toList()
-        val clearCallSites = mainSources.flatMap { file ->
-            val relative = file.relativeTo(mainRoot).invariantSeparatorsPath
-            file.readLines().mapIndexedNotNull { index, line ->
-                if (line.contains(".clearHistory(") || line.contains(".clearFavorites(")) {
-                    relative to index + 1
-                } else {
-                    null
-                }
-            }
-        }
-        assertEquals("UI clear entry whitelist must match actual call sites",
-            UI_CLEAR_ENTRY_WHITELIST, clearCallSites.map { it.first }.toSet())
-        val historyActivity = mainSources.single {
-            it.relativeTo(mainRoot).invariantSeparatorsPath == "com/jmcomic/android/ui/eh/EhHistoryActivity.kt"
-        }.readText()
+        val historyActivity = File(sourceRoot, "app/src/main/java/com/jmcomic/android/ui/eh/EhHistoryActivity.kt")
+            .readText()
         val confirmClear = Regex("""private fun confirmClear\(\)[\s\S]*?\n    \}""")
             .find(historyActivity)?.value
-            ?: error("whitelisted UI clear entry must define confirmClear()")
-        val resultName = Regex(
-            """val\s+(\w+)\s*=\s*withContext\(Dispatchers\.IO\)\s*\{\s*container\.ehLocal\.clearHistory\(\)\s*\}"""
-        ).find(confirmClear)?.groupValues?.get(1)
-            ?: error("confirmClear() must consume clearHistory() Boolean result on IO dispatcher")
-        assertTrue("UI must show explicit failure feedback when clear returns false",
-            Regex("""if\s*\(\s*!\s*${Regex.escape(resultName)}\s*\)\s*\{[\s\S]*?Toast\.makeText""")
+            ?: error("EhHistoryActivity must define confirmClear()")
+        assertTrue("confirmClear() must delegate to EhHistoryClearAction.execute",
+            confirmClear.contains("EhHistoryClearAction.execute("))
+        assertTrue("confirmClear() must pass the IO clearHistory() operation",
+            Regex("""ioClear\s*=\s*\{\s*withContext\(Dispatchers\.IO\)\s*\{\s*container\.ehLocal\.clearHistory\(\)\s*\}\s*\}""")
                 .containsMatchIn(confirmClear))
     }
 
@@ -322,7 +341,13 @@ class S4FixTest {
             sqlLike(pattern, "Pictures/JMComic/x\\ABC_y/001.jpg", escape))
         assertFalse("escaped underscore must not act as single-char wildcard",
             sqlLike(pattern, "Pictures/JMComic/x\\%Zy/001.jpg", escape))
-        assertTrue("SQLite ASCII case-insensitive LIKE accepts mixed-case path",
+        // TD-17 / CR-6-04 模拟假设：本用例的 sqlLike 是 JVM 自实现的极简
+        // LIKE ... ESCAPE '\' 模拟器，以 Char.equals(ignoreCase=true) 近似 SQLite
+        // LIKE 默认 ASCII 大小写不敏感（COLLATE NOCASE 的 ASCII 子集）；不执行真机 SQLite。
+        // 偏差：不覆盖 Unicode 大小写折叠、SQLite 执行计划/索引/ESCAPE 解析细节、
+        // 真机 ContentResolver/MediaStore 查询与路径规范化；本用例不是真机验证，
+        // 禁止宣称真机已验证（统一声明见 6-qa-report.md §5.1）。
+        assertTrue("SQLite-like ASCII case-insensitive LIKE accepts mixed-case path in JVM simulation",
             sqlLike(pattern, "PICTURES/JMCOMIC/X\\%_Y/002.jpg", escape, ignoreCase = true))
         assertFalse("exact fallback stays conservative on case variants",
             MediaStorePathMatcher.matches(tricky, "PICTURES/JMCOMIC/X\\%_Y/"))
@@ -421,8 +446,4 @@ class S4FixTest {
         else -> null
     }
 
-    companion object {
-        /** 变更提示：新增或迁移 UI 清空入口时同步更新此白名单，勿放宽失败提示约束。 */
-        val UI_CLEAR_ENTRY_WHITELIST = setOf("com/jmcomic/android/ui/eh/EhHistoryActivity.kt")
-    }
 }

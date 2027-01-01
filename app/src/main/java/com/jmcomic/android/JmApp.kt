@@ -12,15 +12,21 @@ import androidx.appcompat.app.AppCompatDelegate
 import com.jmcomic.android.core.GlobalTagTranslator
 import com.jmcomic.android.core.Logx
 import com.jmcomic.android.download.DownloadService
+import com.jmcomic.android.net.HandlerMainQueue
+import com.jmcomic.android.net.MainQueue
 
 class JmApp : Application() {
 
     lateinit var container: AppContainer
         private set
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainQueue: MainQueue = HandlerMainQueue(mainHandler)
     private val warmWebViewLifecycle = WarmWebViewHostLifecycle(
         release = { container.registry.release() },
         hasActiveRequests = { container.registry.hasActiveWebRequests() },
+        mainQueue = mainQueue,
+        isOnMainThread = { Looper.myLooper() == Looper.getMainLooper() },
     )
 
     override fun onCreate() {
@@ -91,44 +97,114 @@ class JmApp : Application() {
 
 /**
  * Pure JVM-testable decision for releasing warm WebViews at a controlled host
- * teardown point. A configuration change keeps the WebViews; the last real
- * Activity destruction releases them only when no fetchJson lease is active,
- * deferring to [onRequestsIdle] otherwise.
+ * teardown point. A configuration change keeps the WebViews and schedules a
+ * short delayed recheck so a config-change+finish cannot leave them alive until
+ * process reclamation; the last real Activity destruction releases them only
+ * when no fetchJson lease is active, deferring to [onRequestsIdle] otherwise.
+ *
+ * Atomicity: [onActivityDestroyed] computes `lastRealDestroy` and sets
+ * `teardownPending` in one lock; [onActivityCreated] cancels any pending
+ * teardown and invalidates outstanding claims under the same lock. After
+ * [maybeRelease] takes a claim, [releaseIfCurrent] re-checks the claim token,
+ * `liveActivities == 0` and `!hasActiveRequests()` atomically on the main
+ * thread immediately before [release]. Lock order is
+ * `lifecycle.lock → pool.lock` (via `hasActiveRequests`/`release`);
+ * `pool.lock` never calls into `lifecycle.lock` because `onIdle` runs outside it.
  */
 internal class WarmWebViewHostLifecycle(
     private val release: () -> Unit,
     private val hasActiveRequests: () -> Boolean = { false },
+    private val mainQueue: MainQueue? = null,
+    private val isOnMainThread: () -> Boolean = { true },
 ) {
     private val lock = Any()
     private var liveActivities = 0
     private var teardownPending = false
+    private var generation = 0L
+    private var pendingConfigCheck: Runnable? = null
 
     fun onActivityCreated() = synchronized(lock) {
         liveActivities++
         teardownPending = false
+        generation++
+        cancelConfigCheckLocked()
     }
 
     fun onActivityDestroyed(isChangingConfigurations: Boolean) {
-        val lastRealDestroy = synchronized(lock) {
+        var realTeardown = false
+        var configToken: Long? = null
+        synchronized(lock) {
             if (liveActivities > 0) liveActivities--
-            liveActivities == 0 && !isChangingConfigurations
+            if (liveActivities == 0) {
+                cancelConfigCheckLocked()
+                if (isChangingConfigurations) {
+                    configToken = generation
+                } else {
+                    teardownPending = true
+                    realTeardown = true
+                }
+            }
         }
-        if (lastRealDestroy) {
-            synchronized(lock) { teardownPending = true }
-            maybeRelease()
-        }
+        if (realTeardown) maybeRelease()
+        configToken?.let(::scheduleConfigRecheck)
     }
 
     fun onRequestsIdle() = maybeRelease()
 
-    private fun maybeRelease() {
-        val claim = synchronized(lock) {
-            if (!teardownPending || liveActivities != 0 || hasActiveRequests()) false
-            else {
-                teardownPending = false
+    private fun scheduleConfigRecheck(token: Long) {
+        val action = Runnable { onConfigChangeRecheck(token) }
+        val scheduled = synchronized(lock) {
+            if (generation == token && liveActivities == 0 && pendingConfigCheck == null) {
+                pendingConfigCheck = action
                 true
+            } else false
+        }
+        if (scheduled) mainQueue?.postDelayed(CONFIG_RECHECK_DELAY_MS, action)
+    }
+
+    private fun onConfigChangeRecheck(token: Long) {
+        val shouldTryRelease = synchronized(lock) {
+            if (pendingConfigCheck == null) false else {
+                pendingConfigCheck = null
+                if (generation == token && liveActivities == 0) {
+                    teardownPending = true
+                    !hasActiveRequests()
+                } else false
             }
         }
-        if (claim) release()
+        if (shouldTryRelease) maybeRelease()
+    }
+
+    private fun cancelConfigCheckLocked() {
+        pendingConfigCheck?.let { mainQueue?.remove(it) }
+        pendingConfigCheck = null
+    }
+
+    private fun maybeRelease() {
+        val claim = synchronized(lock) {
+            if (!teardownPending || liveActivities != 0 || hasActiveRequests()) null
+            else {
+                teardownPending = false
+                generation
+            }
+        } ?: return
+        if (isOnMainThread() || mainQueue == null) {
+            releaseIfCurrent(claim)
+        } else {
+            mainQueue.postDelayed(0L, Runnable { releaseIfCurrent(claim) })
+        }
+    }
+
+    private fun releaseIfCurrent(claim: Long) = synchronized(lock) {
+        // Second atomic check on the main thread: a new Activity or a newly
+        // active request appearing after the claim abandons it without release.
+        if (claim == generation && liveActivities == 0 && !hasActiveRequests()) {
+            release()
+        }
+    }
+
+    companion object {
+        /** Delay before verifying no replacement Activity appeared after a config change. */
+        internal const val CONFIG_RECHECK_DELAY_MS = 1_000L
     }
 }

@@ -37,6 +37,17 @@ internal class HandlerMainQueue(private val handler: Handler) : MainQueue {
 }
 
 /**
+ * Always posts to [queue] instead of running inline: a Runnable arriving on the
+ * main thread (e.g. from Activity.onDestroy) is deferred to the next message so
+ * `stopLoading()`/`destroy()` cannot synchronously block lifecycle callbacks.
+ */
+internal class MainThreadDispatcher(private val queue: MainQueue) {
+    fun post(action: () -> Unit) {
+        queue.postDelayed(0L, Runnable(action))
+    }
+}
+
+/**
  * Thread-safe set of callbacks owned by one fetch, cancellable in one step.
  *
  * Registration and [MainQueue.postDelayed] share one lock so [cancelAll] can
@@ -85,25 +96,32 @@ internal class TrackedCallbacks(private val queue: MainQueue) {
  * eviction and [clear]. Leased entries are skipped by LRU/clear; a [clear] requested
  * while leases exist is completed when the last lease is released. [onIdle] runs
  * outside [lock] so it can safely re-enter [clear] without a lock cycle.
+ * Concurrent distinct leased origins are capped by [maxActiveOrigins], bounding
+ * `entries.size` even during in-flight bursts.
  */
 internal class WarmOriginPool<T>(
     private val maxEntries: Int,
     private val onIdle: (() -> Unit)? = null,
+    private val maxActiveOrigins: Int = maxEntries * 2,
     private val onEvict: (String, T) -> Unit,
 ) {
+    init {
+        require(maxEntries > 0) { "maxEntries must be positive" }
+        require(maxActiveOrigins >= maxEntries) { "maxActiveOrigins must be >= maxEntries" }
+    }
+
     private val lock = Any()
     private val entries = LinkedHashMap<String, T>(maxEntries, 0.75f, true)
     private val activeLeases = HashMap<String, Int>()
     private var pendingClear = false
 
-    fun getOrCreate(origin: String, create: () -> T): T = synchronized(lock) {
-        val created = entries[origin] ?: create().also { entries[origin] = it }
-        evictIdleOverflowLocked()
-        created
-    }
-
     /** Create or reuse [origin] and pin it until the matching [releaseLease]. */
     fun acquire(origin: String, create: () -> T): T = synchronized(lock) {
+        if (!activeLeases.containsKey(origin) && activeLeases.size >= maxActiveOrigins) {
+            throw IllegalStateException(
+                "warm origin lease cap reached ($maxActiveOrigins active origins; maxEntries=$maxEntries)",
+            )
+        }
         activeLeases[origin] = (activeLeases[origin] ?: 0) + 1
         try {
             val created = entries[origin] ?: create().also { entries[origin] = it }
@@ -221,13 +239,19 @@ class WebHtmlFetcher internal constructor(
         onInFlightIdle,
     )
 
+    private val mainDispatcher = MainThreadDispatcher(mainQueue)
+
     /** Bounded LRU of reused browser contexts per origin for JSON API fallbacks. */
     private val apiReadyByOrigin = ConcurrentHashMap<String, Boolean>()
     private val apiWebViews = WarmOriginPool<WebView>(
         maxEntries = MAX_WARM_WEBVIEWS,
+        maxActiveOrigins = MAX_ACTIVE_WARM_ORIGINS,
         onEvict = { origin, web ->
+            // Remove readiness synchronously under eviction so a recreated WebView
+            // never inherits a stale ready flag; only the old instance is destroyed
+            // asynchronously on the main queue.
             apiReadyByOrigin.remove(origin)
-            onMain {
+            mainDispatcher.post {
                 runCatching { web.stopLoading() }
                     .onFailure { logCleanupFailure("stopLoading", it) }
                 runCatching { web.destroy() }
@@ -244,14 +268,6 @@ class WebHtmlFetcher internal constructor(
     /** Destroy warm WebViews when the hosting component is torn down. */
     fun release() {
         apiWebViews.clear()
-    }
-
-    private fun onMain(action: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            action()
-        } else {
-            mainQueue.postDelayed(0L, action)
-        }
     }
 
     private fun logCleanupFailure(operation: String, error: Throwable) {
@@ -275,7 +291,7 @@ class WebHtmlFetcher internal constructor(
                 if (!finished.compareAndSet(false, true)) return
                 // Cleanup, WebView teardown and resume all run on the main thread,
                 // even when invokeOnCancellation fires on an IO/cancellation thread.
-                onMain {
+                mainDispatcher.post {
                     // The shared handler also serves fetchJson(); only cancel the
                     // callbacks scheduled by this fetch so no pending evaluate or
                     // timeout runnable outlives the destroyed WebView.
@@ -387,7 +403,7 @@ class WebHtmlFetcher internal constructor(
 
                         fun finish(value: String?) {
                             if (!finished.compareAndSet(false, true)) return
-                            onMain {
+                            mainDispatcher.post {
                                 scheduled.cancelAll()
                                 if (continuation.isActive) continuation.resume(value)
                             }
@@ -472,6 +488,8 @@ class WebHtmlFetcher internal constructor(
 
     companion object {
         private const val MAX_WARM_WEBVIEWS = 4
+        /** Hard upper bound on distinct origins concurrently holding a warm WebView lease. */
+        internal const val MAX_ACTIVE_WARM_ORIGINS = 8
         private val CHALLENGE_MARKERS = listOf(
             "just a moment",
             "cf-challenge",

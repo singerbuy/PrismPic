@@ -26,6 +26,22 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Injectable runtime seam for the EH history clear result/failure prompt.
+ * Production clears via [ioClear] and shows a Toast; JVM tests inject [clear]
+ * and [onFailure] to verify the decision without relying on Activity or source text.
+ */
+internal object EhHistoryClearAction {
+    var clear: (suspend () -> Boolean)? = null
+    var onFailure: ((String) -> Unit)? = null
+    const val FAILURE_MESSAGE = "清空历史失败，请稍后重试"
+
+    suspend fun execute(ioClear: suspend () -> Boolean, showFailure: (String) -> Unit) {
+        val cleared = (clear ?: ioClear).invoke()
+        if (!cleared) (onFailure ?: showFailure)(FAILURE_MESSAGE)
+    }
+}
+
 /** EH watch history with the exact last-read page for every gallery. */
 class EhHistoryActivity : AppCompatActivity() {
     private lateinit var binding: ActivityEhHistoryBinding
@@ -156,14 +172,12 @@ class EhHistoryActivity : AppCompatActivity() {
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.eh_history_clear) { _, _ ->
                 lifecycleScope.launch {
-                    val cleared = withContext(Dispatchers.IO) { container.ehLocal.clearHistory() }
-                    if (!cleared) {
-                        Toast.makeText(
-                            this@EhHistoryActivity,
-                            "清空历史失败，请稍后重试",
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
+                    EhHistoryClearAction.execute(
+                        ioClear = { withContext(Dispatchers.IO) { container.ehLocal.clearHistory() } },
+                        showFailure = { message ->
+                            Toast.makeText(this@EhHistoryActivity, message, Toast.LENGTH_LONG).show()
+                        },
+                    )
                     reload()
                 }
             }

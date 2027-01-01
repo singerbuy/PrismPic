@@ -292,10 +292,14 @@ class S3FixTest {
         assertTrue("literal backslash + % + _ must match its own subtree",
             sqlLike(MediaLikePattern.prefix(escapedMetachars), "$escapedMetachars/004.jpg", escape))
 
-        // SQLite LIKE is ASCII case-insensitive by default; the exact path fallback
-        // remains conservative (case-sensitive), so a case-variant stored path is
-        // never reused or deleted by mistake.
-        assertTrue("SQLite-like ASCII case-insensitive LIKE accepts case variant",
+        // TD-17 / CR-6-04 模拟假设：本用例 sqlLike 为 JVM 自实现的极简
+        // LIKE ... ESCAPE '\' 模拟器，以 Char.equals(ignoreCase=true) 近似 SQLite
+        // LIKE 默认 ASCII 大小写不敏感（COLLATE NOCASE 的 ASCII 子集）；精确兜底
+        // MediaStorePathMatcher 保持大小写敏感，避免误用/误删大小写变体路径。
+        // 偏差：不覆盖 Unicode 大小写折叠、SQLite 执行计划/索引/ESCAPE 解析细节、
+        // 真机 ContentResolver/MediaStore 查询与路径规范化；本用例不是真机验证，
+        // 禁止宣称真机已验证（统一声明见 6-qa-report.md §5.1）。
+        assertTrue("SQLite-like ASCII case-insensitive LIKE accepts case variant in JVM simulation",
             sqlLike(MediaLikePattern.prefix(underscore), "PICTURES/JMCOMIC/ARTIST_A/009.jpg", escape, ignoreCase = true))
         assertFalse("exact fallback rejects case-variant stored path conservatively",
             MediaStorePathMatcher.matches(underscore, "Pictures/JMComic/Artist_A/"))
