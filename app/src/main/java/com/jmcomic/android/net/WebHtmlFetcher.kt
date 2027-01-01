@@ -78,24 +78,54 @@ internal class TrackedCallbacks(private val queue: MainQueue) {
     fun activeCount(): Int = synchronized(lock) { scheduled.size }
 }
 
-/** Bounded access-order (LRU) cache of warm per-origin resources with eviction cleanup. */
+/**
+ * Bounded access-order (LRU) cache of warm per-origin resources with eviction cleanup.
+ *
+ * An in-flight [acquire] holds a lease on its origin under the same [lock] used by
+ * eviction and [clear]. Leased entries are skipped by LRU/clear; a [clear] requested
+ * while leases exist is completed when the last lease is released. [onIdle] runs
+ * outside [lock] so it can safely re-enter [clear] without a lock cycle.
+ */
 internal class WarmOriginPool<T>(
     private val maxEntries: Int,
+    private val onIdle: (() -> Unit)? = null,
     private val onEvict: (String, T) -> Unit,
 ) {
     private val lock = Any()
     private val entries = LinkedHashMap<String, T>(maxEntries, 0.75f, true)
+    private val activeLeases = HashMap<String, Int>()
+    private var pendingClear = false
 
     fun getOrCreate(origin: String, create: () -> T): T = synchronized(lock) {
-        entries[origin]?.let { return@synchronized it }
-        val created = create()
-        entries[origin] = created
-        while (entries.size > maxEntries) {
-            val eldest = entries.entries.iterator().next()
-            entries.remove(eldest.key)
-            runCatching { onEvict(eldest.key, eldest.value) }
-        }
+        val created = entries[origin] ?: create().also { entries[origin] = it }
+        evictIdleOverflowLocked()
         created
+    }
+
+    /** Create or reuse [origin] and pin it until the matching [releaseLease]. */
+    fun acquire(origin: String, create: () -> T): T = synchronized(lock) {
+        activeLeases[origin] = (activeLeases[origin] ?: 0) + 1
+        try {
+            val created = entries[origin] ?: create().also { entries[origin] = it }
+            evictIdleOverflowLocked()
+            created
+        } catch (error: Throwable) {
+            decrementLeaseLocked(origin)
+            throw error
+        }
+    }
+
+    fun releaseLease(origin: String) {
+        val idle = synchronized(lock) {
+            decrementLeaseLocked(origin)
+            val nowIdle = activeLeases.isEmpty()
+            if (nowIdle && pendingClear) {
+                pendingClear = false
+                clearIdleLocked()
+            }
+            nowIdle
+        }
+        if (idle) onIdle?.invoke()
     }
 
     fun touch(origin: String) {
@@ -106,12 +136,33 @@ internal class WarmOriginPool<T>(
 
     fun size(): Int = synchronized(lock) { entries.size }
 
+    fun activeLeaseCount(): Int = synchronized(lock) { activeLeases.values.sum() }
+
+    /** Destroy all currently idle entries; leased entries are deferred until release. */
     fun clear() {
         synchronized(lock) {
-            val snapshot = entries.toList()
-            entries.clear()
-            snapshot.forEach { (origin, value) -> runCatching { onEvict(origin, value) } }
+            pendingClear = activeLeases.isNotEmpty()
+            clearIdleLocked()
         }
+    }
+
+    private fun decrementLeaseLocked(origin: String) {
+        val count = activeLeases[origin] ?: return
+        if (count <= 1) activeLeases.remove(origin) else activeLeases[origin] = count - 1
+    }
+
+    private fun evictIdleOverflowLocked() {
+        while (entries.size > maxEntries) {
+            val victim = entries.entries.firstOrNull { !activeLeases.containsKey(it.key) } ?: return
+            entries.remove(victim.key)
+            runCatching { onEvict(victim.key, victim.value) }
+        }
+    }
+
+    private fun clearIdleLocked() {
+        val snapshot = entries.toList().filter { !activeLeases.containsKey(it.first) }
+        snapshot.forEach { (origin, _) -> entries.remove(origin) }
+        snapshot.forEach { (origin, value) -> runCatching { onEvict(origin, value) } }
     }
 }
 
@@ -152,25 +203,43 @@ internal fun originOf(url: String): String? = runCatching {
  * page in an offscreen WebView and returning its DOM lets those adapters keep
  * working after the user has completed verification.
  */
-class WebHtmlFetcher private constructor(
+class WebHtmlFetcher internal constructor(
     private val context: Context,
     private val mainQueue: MainQueue,
+    onInFlightIdle: (() -> Unit)? = null,
 ) {
 
-    constructor(context: Context) : this(context, HandlerMainQueue(Handler(Looper.getMainLooper())))
+    constructor(context: Context) : this(
+        context,
+        HandlerMainQueue(Handler(Looper.getMainLooper())),
+        null,
+    )
+
+    internal constructor(context: Context, onInFlightIdle: (() -> Unit)?) : this(
+        context,
+        HandlerMainQueue(Handler(Looper.getMainLooper())),
+        onInFlightIdle,
+    )
 
     /** Bounded LRU of reused browser contexts per origin for JSON API fallbacks. */
     private val apiReadyByOrigin = ConcurrentHashMap<String, Boolean>()
-    private val apiWebViews = WarmOriginPool<WebView>(MAX_WARM_WEBVIEWS) { origin, web ->
-        apiReadyByOrigin.remove(origin)
-        onMain {
-            runCatching { web.stopLoading() }
-                .onFailure { logCleanupFailure("stopLoading", it) }
-            runCatching { web.destroy() }
-                .onFailure { logCleanupFailure("destroy", it) }
-        }
-    }
+    private val apiWebViews = WarmOriginPool<WebView>(
+        maxEntries = MAX_WARM_WEBVIEWS,
+        onEvict = { origin, web ->
+            apiReadyByOrigin.remove(origin)
+            onMain {
+                runCatching { web.stopLoading() }
+                    .onFailure { logCleanupFailure("stopLoading", it) }
+                runCatching { web.destroy() }
+                    .onFailure { logCleanupFailure("destroy", it) }
+            }
+        },
+        onIdle = onInFlightIdle,
+    )
     private val originLocks = OriginLocks()
+
+    /** True while at least one fetchJson holds a warm WebView lease. */
+    internal fun hasActiveRequests(): Boolean = apiWebViews.activeLeaseCount() > 0
 
     /** Destroy warm WebViews when the hosting component is torn down. */
     fun release() {
@@ -303,80 +372,84 @@ class WebHtmlFetcher private constructor(
     ): String? {
         val origin = originOf(url) ?: return null
         return originLocks.withLock(origin) {
-            withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine { continuation ->
-                    val finished = AtomicBoolean(false)
-                    var reloadedOnce = false
-                    val scheduled = TrackedCallbacks(mainQueue)
-
-                    fun finish(value: String?) {
-                        if (!finished.compareAndSet(false, true)) return
-                        onMain {
-                            scheduled.cancelAll()
-                            if (continuation.isActive) continuation.resume(value)
-                        }
-                    }
-
-                    // Keep one warm WebView per origin: passing Cloudflare once lets
-                    // every subsequent API page use JS fetch() directly (~0.3s) instead
-                    // of paying for a new WebView + managed challenge on every page.
-                    val view = apiWebViews.getOrCreate(origin) {
+            try {
+                withContext(Dispatchers.Main) {
+                    // Hold an origin lease for the whole request so LRU eviction or
+                    // release() cannot destroy a WebView with in-flight callbacks.
+                    val view = apiWebViews.acquire(origin) {
                         apiReadyByOrigin[origin] = false
                         createApiWebView()
                     }
-                    val apiReady = apiReadyByOrigin[origin] == true
+                    suspendCancellableCoroutine { continuation ->
+                        val finished = AtomicBoolean(false)
+                        var reloadedOnce = false
+                        val scheduled = TrackedCallbacks(mainQueue)
 
-                    val quotedUrl = org.json.JSONObject.quote(url)
-                    val script = "(function(){return fetch($quotedUrl, {credentials:'include', " +
-                        "headers:{'Accept':'application/json'}}).then(function(r){return r.text();})" +
-                        ".catch(function(){return '';});})()"
+                        fun finish(value: String?) {
+                            if (!finished.compareAndSet(false, true)) return
+                            onMain {
+                                scheduled.cancelAll()
+                                if (continuation.isActive) continuation.resume(value)
+                            }
+                        }
+                        val apiReady = apiReadyByOrigin[origin] == true
 
-                    fun evaluate() {
-                        if (finished.get()) return
-                        view.evaluateJavascript(script) { raw ->
-                            val body = runCatching {
-                                JSONTokener(raw ?: "").nextValue() as? String
-                            }.getOrNull().orEmpty().trim()
-                            when (FetchJsonState.action(body, reloadedOnce)) {
-                                FetchJsonState.Action.FINISH -> {
-                                    apiReadyByOrigin[origin] = true
-                                    finish(body)
-                                }
-                                // Clearance may have expired; reload origin once and retry.
-                                FetchJsonState.Action.RELOAD_ORIGIN -> {
-                                    reloadedOnce = true
-                                    apiReadyByOrigin[origin] = false
-                                    view.loadUrl(origin)
-                                }
-                                FetchJsonState.Action.FAIL -> {
-                                    apiReadyByOrigin[origin] = false
-                                    finish(null)
+                        val quotedUrl = org.json.JSONObject.quote(url)
+                        val script = "(function(){return fetch($quotedUrl, {credentials:'include', " +
+                            "headers:{'Accept':'application/json'}}).then(function(r){return r.text();})" +
+                            ".catch(function(){return '';});})()"
+
+                        fun evaluate() {
+                            if (finished.get()) return
+                            view.evaluateJavascript(script) { raw ->
+                                val body = runCatching {
+                                    JSONTokener(raw ?: "").nextValue() as? String
+                                }.getOrNull().orEmpty().trim()
+                                when (FetchJsonState.action(body, reloadedOnce)) {
+                                    FetchJsonState.Action.FINISH -> {
+                                        apiReadyByOrigin[origin] = true
+                                        // Successful completion is the latest real use of this origin.
+                                        apiWebViews.touch(origin)
+                                        finish(body)
+                                    }
+                                    // Clearance may have expired; reload origin once and retry.
+                                    FetchJsonState.Action.RELOAD_ORIGIN -> {
+                                        reloadedOnce = true
+                                        apiReadyByOrigin[origin] = false
+                                        view.loadUrl(origin)
+                                    }
+                                    FetchJsonState.Action.FAIL -> {
+                                        apiReadyByOrigin[origin] = false
+                                        finish(null)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    view.webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView, url: String) {
-                            if (finished.get()) return
-                            apiReadyByOrigin[origin] = true
-                            // Allow Cloudflare JS one tick to settle before issuing fetch().
-                            scheduled.post(350) { evaluate() }
+                        view.webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView, url: String) {
+                                if (finished.get()) return
+                                apiReadyByOrigin[origin] = true
+                                // Allow Cloudflare JS one tick to settle before issuing fetch().
+                                scheduled.post(350) { evaluate() }
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView,
+                                request: WebResourceRequest,
+                                error: WebResourceError,
+                            ) {
+                                if (request.isForMainFrame && apiReadyByOrigin[origin] != true) finish(null)
+                            }
                         }
 
-                        override fun onReceivedError(
-                            view: WebView,
-                            request: WebResourceRequest,
-                            error: WebResourceError,
-                        ) {
-                            if (request.isForMainFrame && apiReadyByOrigin[origin] != true) finish(null)
-                        }
+                        scheduled.post(timeoutMs) { finish(null) }
+                        continuation.invokeOnCancellation { finish(null) }
+                        if (apiReady) evaluate() else view.loadUrl(origin)
                     }
-
-                    scheduled.post(timeoutMs) { finish(null) }
-                    continuation.invokeOnCancellation { finish(null) }
-                    if (apiReady) evaluate() else view.loadUrl(origin)
                 }
+            } finally {
+                apiWebViews.releaseLease(origin)
             }
         }
     }

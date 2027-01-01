@@ -31,15 +31,23 @@ class SiteRegistry private constructor(
     private val http: HttpEngine?,
     private val settings: Settings,
     testAdapters: List<SiteAdapter>?,
+    onWarmRequestsIdle: (() -> Unit)? = null,
 ) {
     constructor(context: Context, http: HttpEngine, settings: Settings) :
-        this(context, http, settings, null)
+        this(context, http, settings, null, null)
 
     /** JVM test seam: inject adapters without constructing Android WebView/rule loader. */
     internal constructor(adapters: List<SiteAdapter>, settings: Settings) :
-        this(null, null, settings, adapters)
+        this(null, null, settings, adapters, null)
 
-    private val webFetcher = context?.applicationContext?.let(::WebHtmlFetcher)
+    internal constructor(
+        context: Context,
+        http: HttpEngine,
+        settings: Settings,
+        onWarmRequestsIdle: (() -> Unit)?,
+    ) : this(context, http, settings, null, onWarmRequestsIdle)
+
+    private val webFetcher = context?.applicationContext?.let { WebHtmlFetcher(it, onWarmRequestsIdle) }
     private val filterSplit = Regex("[,;\\s]+")
 
     private val builtins: List<SiteAdapter> = testAdapters ?: listOf(
@@ -93,6 +101,9 @@ class SiteRegistry private constructor(
     internal fun publishAdapters(adapters: List<SiteAdapter>) = publish(adapters)
 
     internal fun snapshot(): Snapshot = snapshot
+
+    /** True while any warm WebView request holds an in-flight lease. */
+    internal fun hasActiveWebRequests(): Boolean = webFetcher?.hasActiveRequests() == true
 
     /** Destroy warm WebViews owned by this registry's fetcher on host teardown. */
     fun release() {

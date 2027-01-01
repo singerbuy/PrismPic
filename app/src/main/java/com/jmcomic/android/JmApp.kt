@@ -1,8 +1,10 @@
 package com.jmcomic.android
 
+import android.app.Activity
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.os.Bundle
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -16,9 +18,29 @@ class JmApp : Application() {
     lateinit var container: AppContainer
         private set
 
+    private val warmWebViewLifecycle = WarmWebViewHostLifecycle(
+        release = { container.registry.release() },
+        hasActiveRequests = { container.registry.hasActiveWebRequests() },
+    )
+
     override fun onCreate() {
         super.onCreate()
-        container = AppContainer(this)
+        container = AppContainer(this, warmWebViewLifecycle::onRequestsIdle)
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                warmWebViewLifecycle.onActivityCreated()
+            }
+
+            override fun onActivityDestroyed(activity: Activity) {
+                warmWebViewLifecycle.onActivityDestroyed(activity.isChangingConfigurations)
+            }
+
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        })
         applyTheme(container.settings.themeMode)
         createNotificationChannel()
         Logx.i("App", "started; ${container.registry.sites().size} sites")
@@ -64,5 +86,49 @@ class JmApp : Application() {
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
+    }
+}
+
+/**
+ * Pure JVM-testable decision for releasing warm WebViews at a controlled host
+ * teardown point. A configuration change keeps the WebViews; the last real
+ * Activity destruction releases them only when no fetchJson lease is active,
+ * deferring to [onRequestsIdle] otherwise.
+ */
+internal class WarmWebViewHostLifecycle(
+    private val release: () -> Unit,
+    private val hasActiveRequests: () -> Boolean = { false },
+) {
+    private val lock = Any()
+    private var liveActivities = 0
+    private var teardownPending = false
+
+    fun onActivityCreated() = synchronized(lock) {
+        liveActivities++
+        teardownPending = false
+    }
+
+    fun onActivityDestroyed(isChangingConfigurations: Boolean) {
+        val lastRealDestroy = synchronized(lock) {
+            if (liveActivities > 0) liveActivities--
+            liveActivities == 0 && !isChangingConfigurations
+        }
+        if (lastRealDestroy) {
+            synchronized(lock) { teardownPending = true }
+            maybeRelease()
+        }
+    }
+
+    fun onRequestsIdle() = maybeRelease()
+
+    private fun maybeRelease() {
+        val claim = synchronized(lock) {
+            if (!teardownPending || liveActivities != 0 || hasActiveRequests()) false
+            else {
+                teardownPending = false
+                true
+            }
+        }
+        if (claim) release()
     }
 }

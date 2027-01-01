@@ -234,15 +234,38 @@ class S4FixTest {
             jm.writer = jmWriter
         }
 
+        // 变更提示：新增/重构 UI 清空入口时，同步更新 UI_CLEAR_ENTRY_WHITELIST；
+        // 断言仅校验结构化接线（IO 结果消费 + 失败提示），不依赖具体变量名或全库字面量扫描。
         val sourceRoot = generateSequence(File("").absoluteFile) { it.parentFile }
             .first { File(it, "app/src/main/java").isDirectory }
-        val mainSources = File(sourceRoot, "app/src/main/java").walkTopDown()
+        val mainRoot = File(sourceRoot, "app/src/main/java")
+        val mainSources = mainRoot.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }.toList()
-        val clearCallSites = mainSources.filter { it.readText().contains(".clearHistory(") || it.readText().contains(".clearFavorites(") }
-        assertEquals("only EhHistoryActivity should clear local history from UI", 1, clearCallSites.size)
-        val historyActivity = clearCallSites.single().readText()
-        assertTrue("UI must consume clearHistory return value", historyActivity.contains("val cleared ="))
-        assertTrue("UI must show explicit failure feedback", historyActivity.contains("if (!cleared)") && historyActivity.contains("Toast.makeText"))
+        val clearCallSites = mainSources.flatMap { file ->
+            val relative = file.relativeTo(mainRoot).invariantSeparatorsPath
+            file.readLines().mapIndexedNotNull { index, line ->
+                if (line.contains(".clearHistory(") || line.contains(".clearFavorites(")) {
+                    relative to index + 1
+                } else {
+                    null
+                }
+            }
+        }
+        assertEquals("UI clear entry whitelist must match actual call sites",
+            UI_CLEAR_ENTRY_WHITELIST, clearCallSites.map { it.first }.toSet())
+        val historyActivity = mainSources.single {
+            it.relativeTo(mainRoot).invariantSeparatorsPath == "com/jmcomic/android/ui/eh/EhHistoryActivity.kt"
+        }.readText()
+        val confirmClear = Regex("""private fun confirmClear\(\)[\s\S]*?\n    \}""")
+            .find(historyActivity)?.value
+            ?: error("whitelisted UI clear entry must define confirmClear()")
+        val resultName = Regex(
+            """val\s+(\w+)\s*=\s*withContext\(Dispatchers\.IO\)\s*\{\s*container\.ehLocal\.clearHistory\(\)\s*\}"""
+        ).find(confirmClear)?.groupValues?.get(1)
+            ?: error("confirmClear() must consume clearHistory() Boolean result on IO dispatcher")
+        assertTrue("UI must show explicit failure feedback when clear returns false",
+            Regex("""if\s*\(\s*!\s*${Regex.escape(resultName)}\s*\)\s*\{[\s\S]*?Toast\.makeText""")
+                .containsMatchIn(confirmClear))
     }
 
     @Test
@@ -396,5 +419,10 @@ class S4FixTest {
         java.lang.Float.TYPE -> 0f
         java.lang.Double.TYPE -> 0.0
         else -> null
+    }
+
+    companion object {
+        /** 变更提示：新增或迁移 UI 清空入口时同步更新此白名单，勿放宽失败提示约束。 */
+        val UI_CLEAR_ENTRY_WHITELIST = setOf("com/jmcomic/android/ui/eh/EhHistoryActivity.kt")
     }
 }

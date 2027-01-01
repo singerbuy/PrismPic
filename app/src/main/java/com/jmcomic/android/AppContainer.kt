@@ -22,7 +22,12 @@ import com.jmcomic.android.site.adapters.JmAdapter
  * Manual dependency container. Kept small on purpose: one process-wide graph
  * shared by activities, fragments and the download service.
  */
-class AppContainer(context: Context) {
+class AppContainer internal constructor(
+    context: Context,
+    onWarmRequestsIdle: (() -> Unit)? = null,
+) {
+
+    constructor(context: Context) : this(context, null)
 
     val appContext: Context = context.applicationContext
 
@@ -32,7 +37,7 @@ class AppContainer(context: Context) {
     val proxy = ProxyController(settings)
     val cookies = CookieStore(appContext)
     val http = HttpEngine(settings, cookies, proxy)
-    val registry = SiteRegistry(appContext, http, settings)
+    val registry = SiteRegistry(appContext, http, settings, onWarmRequestsIdle)
     val repository = GalleryRepository(registry, settings, PageDiskCache(appContext))
 
     val images = ImageEngine(appContext, http, settings) { siteId -> imageHeaders(siteId) }
