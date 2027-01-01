@@ -105,6 +105,12 @@ python tools/string_check.py
 
 静态检查用于快速发现括号、资源引用、import、成员与字符串问题，不能替代完整编译。
 
+### Warm WebView 资源边界
+
+- 复用中的 warm WebView 按 origin 以 LRU 缓存，**上限 4 个条目**；同一时刻持有租约的不同 origin **上限 8 个**，超出后 `fetchJson` 以 FIFO 排队等待（上限 10 秒，超时降级为受控失败返回 `null`，不中断调用协程）。
+- 生命周期释放有界：最后一个 Activity 销毁后，若无在途租约立即释放；配置变更（`isChangingConfigurations=true`）后安排 3 秒复核，期间新 Activity 创建会取消复核，不会误销毁旋转期间活跃 WebView。
+- 释放仍依赖进程回收作为最终兜底；极端情况下（配置变更+finish 且超过 3 秒无 Activity、或超长旋转重建间隙）warm WebView 可能被提前回收，新页面需重新完成 Cloudflare 挑战。该边界不做真机/外网实测，仅以 JVM 回归用例覆盖调度与释放决策。
+
 ---
 
 ## 更新机制

@@ -242,9 +242,9 @@ class S4FixTest {
             jm.writer = jmWriter
         }
 
-        // TD-18：运行时通过 EhHistoryClearAction 接缝验证清空结果/失败提示，
-        // 仅保留一条窄结构化守卫确认 confirmClear() 实际接入该接缝与 IO 清空操作。
-        // 变更提示：重构 confirmClear() 时保持 EhHistoryClearAction.execute 接线并更新此守卫。
+        // TD-18/TD-23：运行时通过 EhHistoryClearAction 接缝验证清空结果与失败提示决策；
+        // 已移除对 confirmClear() 方法名与 ioClear 代码的窄源码文本守卫，避免重构方法边界时
+        // 产生无谓脆弱性；默认 IO/Toast 接线语义由 S8FixTest 的运行时接缝用例覆盖。
         val failureMessages = CopyOnWriteArrayList<String>()
         val originalClear = EhHistoryClearAction.clear
         val originalOnFailure = EhHistoryClearAction.onFailure
@@ -272,19 +272,6 @@ class S4FixTest {
             EhHistoryClearAction.clear = originalClear
             EhHistoryClearAction.onFailure = originalOnFailure
         }
-
-        val sourceRoot = generateSequence(File("").absoluteFile) { it.parentFile }
-            .first { File(it, "app/src/main/java").isDirectory }
-        val historyActivity = File(sourceRoot, "app/src/main/java/com/jmcomic/android/ui/eh/EhHistoryActivity.kt")
-            .readText()
-        val confirmClear = Regex("""private fun confirmClear\(\)[\s\S]*?\n    \}""")
-            .find(historyActivity)?.value
-            ?: error("EhHistoryActivity must define confirmClear()")
-        assertTrue("confirmClear() must delegate to EhHistoryClearAction.execute",
-            confirmClear.contains("EhHistoryClearAction.execute("))
-        assertTrue("confirmClear() must pass the IO clearHistory() operation",
-            Regex("""ioClear\s*=\s*\{\s*withContext\(Dispatchers\.IO\)\s*\{\s*container\.ehLocal\.clearHistory\(\)\s*\}\s*\}""")
-                .containsMatchIn(confirmClear))
     }
 
     @Test

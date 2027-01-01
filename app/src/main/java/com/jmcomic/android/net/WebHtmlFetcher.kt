@@ -9,16 +9,20 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.jmcomic.android.core.Logx
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeout
 import org.json.JSONTokener
 import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
 /** Main-thread scheduling seam so cancellation cleanup can be tested on a JVM. */
@@ -97,7 +101,9 @@ internal class TrackedCallbacks(private val queue: MainQueue) {
  * while leases exist is completed when the last lease is released. [onIdle] runs
  * outside [lock] so it can safely re-enter [clear] without a lock cycle.
  * Concurrent distinct leased origins are capped by [maxActiveOrigins], bounding
- * `entries.size` even during in-flight bursts.
+ * `entries.size` even during in-flight bursts. [acquire] rejects overflow with
+ * a hard cap exception, while [withAcquireGate] lets coroutines queue fairly in
+ * arrival order with timeout/cancellation safety (TD-21).
  */
 internal class WarmOriginPool<T>(
     private val maxEntries: Int,
@@ -115,35 +121,90 @@ internal class WarmOriginPool<T>(
     private val activeLeases = HashMap<String, Int>()
     private var pendingClear = false
 
+    /** FIFO gate for [withAcquireGate]: Kotlin Mutex serves contenders in arrival order. */
+    private val acquireGate = Mutex()
+    private val gateContenders = AtomicInteger(0)
+    private val slotWaiters = ArrayList<CancellableContinuation<Unit>>()
+
     /** Create or reuse [origin] and pin it until the matching [releaseLease]. */
-    fun acquire(origin: String, create: () -> T): T = synchronized(lock) {
-        if (!activeLeases.containsKey(origin) && activeLeases.size >= maxActiveOrigins) {
-            throw IllegalStateException(
-                "warm origin lease cap reached ($maxActiveOrigins active origins; maxEntries=$maxEntries)",
-            )
-        }
-        activeLeases[origin] = (activeLeases[origin] ?: 0) + 1
-        try {
-            val created = entries[origin] ?: create().also { entries[origin] = it }
-            evictIdleOverflowLocked()
-            created
+    fun acquire(origin: String, create: () -> T): T {
+        val waitersToWake = ArrayList<CancellableContinuation<Unit>>()
+        val created = try {
+            synchronized(lock) {
+                tryAcquireLocked(origin, create) ?: throw IllegalStateException(
+                    "warm origin lease cap reached ($maxActiveOrigins active origins; maxEntries=$maxEntries)",
+                )
+            }
         } catch (error: Throwable) {
-            decrementLeaseLocked(origin)
+            synchronized(lock) { waitersToWake.addAll(takeSlotWaitersLocked()) }
+            waitersToWake.forEach { if (it.isActive) it.resume(Unit) }
             throw error
+        }
+        return created
+    }
+
+    /**
+     * TD-21: run [block] under the FIFO [acquireGate] once a free active-origin
+     * slot is available for [origin]. Returns null on wait timeout (controlled
+     * failure); parent cancellation still propagates. Cancellation before a slot
+     * frees unregisters the waiter without taking or leaking a lease.
+     */
+    suspend fun <R> withAcquireGate(
+        origin: String,
+        waitTimeoutMs: Long = DEFAULT_LEASE_WAIT_TIMEOUT_MS,
+        block: () -> R,
+    ): R? = try {
+        withGate(waitTimeoutMs) {
+            awaitAvailableSlot(origin)
+            block()
+        }
+    } catch (_: TimeoutCancellationException) {
+        null
+    }
+
+    /** Number of queued FIFO contenders (for deterministic concurrency tests). */
+    fun waitingCount(): Int = gateContenders.get()
+
+    private suspend fun <R> withGate(waitTimeoutMs: Long, block: suspend () -> R): R =
+        withTimeout(waitTimeoutMs) {
+            gateContenders.incrementAndGet()
+            try {
+                acquireGate.withLock { block() }
+            } finally {
+                gateContenders.decrementAndGet()
+            }
+        }
+
+    private suspend fun awaitAvailableSlot(origin: String) {
+        while (true) {
+            val ready = synchronized(lock) { canAcquireLocked(origin) }
+            if (ready) return
+            suspendCancellableCoroutine<Unit> { cont ->
+                val readyNow = synchronized(lock) {
+                    if (canAcquireLocked(origin)) true
+                    else {
+                        slotWaiters.add(cont)
+                        false
+                    }
+                }
+                if (readyNow) cont.resume(Unit)
+                cont.invokeOnCancellation { synchronized(lock) { slotWaiters.remove(cont) } }
+            }
         }
     }
 
     fun releaseLease(origin: String) {
-        val idle = synchronized(lock) {
+        val (idle, waiters) = synchronized(lock) {
             decrementLeaseLocked(origin)
             val nowIdle = activeLeases.isEmpty()
             if (nowIdle && pendingClear) {
                 pendingClear = false
                 clearIdleLocked()
             }
-            nowIdle
+            nowIdle to takeSlotWaitersLocked()
         }
         if (idle) onIdle?.invoke()
+        waiters.forEach { if (it.isActive) it.resume(Unit) }
     }
 
     fun touch(origin: String) {
@@ -169,6 +230,28 @@ internal class WarmOriginPool<T>(
         if (count <= 1) activeLeases.remove(origin) else activeLeases[origin] = count - 1
     }
 
+    private fun canAcquireLocked(origin: String): Boolean =
+        activeLeases.containsKey(origin) || activeLeases.size < maxActiveOrigins
+
+    private fun tryAcquireLocked(origin: String, create: () -> T): T? {
+        if (!canAcquireLocked(origin)) return null
+        activeLeases[origin] = (activeLeases[origin] ?: 0) + 1
+        try {
+            val created = entries[origin] ?: create().also { entries[origin] = it }
+            evictIdleOverflowLocked()
+            return created
+        } catch (error: Throwable) {
+            decrementLeaseLocked(origin)
+            throw error
+        }
+    }
+
+    /** Wake queued waiters only when a distinct-origin slot is actually free. */
+    private fun takeSlotWaitersLocked(): List<CancellableContinuation<Unit>> {
+        if (activeLeases.size >= maxActiveOrigins) return emptyList()
+        return slotWaiters.toList().also { slotWaiters.clear() }
+    }
+
     private fun evictIdleOverflowLocked() {
         while (entries.size > maxEntries) {
             val victim = entries.entries.firstOrNull { !activeLeases.containsKey(it.key) } ?: return
@@ -181,6 +264,11 @@ internal class WarmOriginPool<T>(
         val snapshot = entries.toList().filter { !activeLeases.containsKey(it.first) }
         snapshot.forEach { (origin, _) -> entries.remove(origin) }
         snapshot.forEach { (origin, value) -> runCatching { onEvict(origin, value) } }
+    }
+
+    companion object {
+        /** Default upper bound for waiting on a busy active-origin slot. */
+        internal const val DEFAULT_LEASE_WAIT_TIMEOUT_MS = 10_000L
     }
 }
 
@@ -388,14 +476,25 @@ class WebHtmlFetcher internal constructor(
     ): String? {
         val origin = originOf(url) ?: return null
         return originLocks.withLock(origin) {
+            // TD-21: wait FIFO (with timeout) for a free active-origin slot and
+            // degrade to null on timeout instead of interrupting the caller with
+            // IllegalStateException. The lease is created before try/finally so a
+            // timeout/cancellation can never release another caller's lease.
+            val view = withContext(Dispatchers.Main) {
+                apiWebViews.withAcquireGate(
+                    origin = origin,
+                    waitTimeoutMs = minOf(timeoutMs, LEASE_WAIT_TIMEOUT_MS),
+                ) {
+                    apiWebViews.acquire(origin) {
+                        apiReadyByOrigin[origin] = false
+                        createApiWebView()
+                    }
+                }
+            } ?: return@withLock null
             try {
                 withContext(Dispatchers.Main) {
                     // Hold an origin lease for the whole request so LRU eviction or
                     // release() cannot destroy a WebView with in-flight callbacks.
-                    val view = apiWebViews.acquire(origin) {
-                        apiReadyByOrigin[origin] = false
-                        createApiWebView()
-                    }
                     suspendCancellableCoroutine { continuation ->
                         val finished = AtomicBoolean(false)
                         var reloadedOnce = false
@@ -490,6 +589,8 @@ class WebHtmlFetcher internal constructor(
         private const val MAX_WARM_WEBVIEWS = 4
         /** Hard upper bound on distinct origins concurrently holding a warm WebView lease. */
         internal const val MAX_ACTIVE_WARM_ORIGINS = 8
+        /** Upper bound on how long fetchJson waits for a busy active-origin slot. */
+        internal const val LEASE_WAIT_TIMEOUT_MS = 10_000L
         private val CHALLENGE_MARKERS = listOf(
             "just a moment",
             "cf-challenge",

@@ -107,7 +107,10 @@ class JmApp : Application() {
  * teardown and invalidates outstanding claims under the same lock. After
  * [maybeRelease] takes a claim, [releaseIfCurrent] re-checks the claim token,
  * `liveActivities == 0` and `!hasActiveRequests()` atomically on the main
- * thread immediately before [release]. Lock order is
+ * thread immediately before [release]. If a new request appeared after the
+ * claim, `teardownPending` is restored under the same lock so [onRequestsIdle]
+ * resumes the release; if a new Activity took over, no flag is restored.
+ * Lock order is
  * `lifecycle.lock → pool.lock` (via `hasActiveRequests`/`release`);
  * `pool.lock` never calls into `lifecycle.lock` because `onIdle` runs outside it.
  */
@@ -198,13 +201,28 @@ internal class WarmWebViewHostLifecycle(
     private fun releaseIfCurrent(claim: Long) = synchronized(lock) {
         // Second atomic check on the main thread: a new Activity or a newly
         // active request appearing after the claim abandons it without release.
-        if (claim == generation && liveActivities == 0 && !hasActiveRequests()) {
+        if (claim != generation || liveActivities != 0) {
+            // A replacement Activity took over; its lifecycle owns teardown.
+            return@synchronized
+        }
+        if (!hasActiveRequests()) {
             release()
+        } else {
+            // TD-20 (CR-7-01): maybeRelease cleared teardownPending when taking
+            // the claim. A fetchJson lease acquired in the claim-to-main window
+            // abandons the release, so restore the flag under the same lock to
+            // let onRequestsIdle resume teardown when in-flight requests end.
+            teardownPending = true
         }
     }
 
     companion object {
-        /** Delay before verifying no replacement Activity appeared after a config change. */
-        internal const val CONFIG_RECHECK_DELAY_MS = 1_000L
+        /**
+         * Delay before verifying no replacement Activity appeared after a config
+         * change. TD-22: 3s shrinks the config-change+finish blind spot while
+         * leaving a generous rotation gap so an active WebView is not destroyed
+         * during normal recreation.
+         */
+        internal const val CONFIG_RECHECK_DELAY_MS = 3_000L
     }
 }
